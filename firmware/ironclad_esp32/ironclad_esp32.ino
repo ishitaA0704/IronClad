@@ -1,341 +1,419 @@
-/**
- * IronClad — ESP32 Hardware Wallet Firmware
- * Target: ESP32 DevKit V1
- * Sensors: R307 Optical Fingerprint (UART) + 0.96" SSD1306 OLED (I2C)
- * GPIO32: Capacitive Dead-Man's Leash (INPUT_PULLDOWN)
- * GPIO0:  BOOT Kill-Switch (INPUT_PULLUP, active LOW)
+/*
+ * IronClad - Step 3 (Production ESP32-C6 Firmware)
+ * Hardware Wallet for AI Agents (MCP Security Proxy)
  *
- * Serial Protocol: NDJSON (newline-delimited JSON) at 115200 baud.
- * Each outgoing message is a single JSON line followed by '\n'.
- * Each incoming command from the host is a single JSON line followed by '\n'.
- *
- * Libraries required (install via Arduino Library Manager):
- *   - Adafruit SSD1306        (1.3.0+)
- *   - Adafruit GFX Library    (1.11.0+)
- *   - Adafruit Fingerprint Sensor Library (2.1.0+)
- *   - ArduinoJson             (6.21.0+)
- *
- * To use with IronClad proxy: python app.py --serial
+ * Locked ESP32-C6 Pinout:
+ *   - USB Serial (UART0) : 115200 baud NDJSON <-> Python --serial bridge (USB CDC On Boot: Disabled)
+ *   - R307 Fingerprint   : Serial1 (RX = GPIO 4 [Yellow], TX = GPIO 5 [Green], 57600 baud, 5V power)
+ *   - Dead-Man's Leash   : GPIO 2 (Tactile pushbutton -> GND, INPUT_PULLUP, active LOW)
+ *   - Kill-Switch        : GPIO 9 (Onboard BOOT button, INPUT_PULLUP, active LOW)
+ *                          + GPIO 3 (Optional tactile Kill-Switch -> GND, INPUT_PULLUP, active LOW)
+ *   - Lenovo Tab WYSIWYS : GPIO 20 (115200 baud HW Serial1 -> CP2102 RXD, GND -> GND)
  */
 
-#include <Arduino.h>
-#include <Wire.h>
-#include <Adafruit_GFX.h>
-#include <Adafruit_SSD1306.h>
 #include <Adafruit_Fingerprint.h>
-#include <HardwareSerial.h>
-#include <ArduinoJson.h>
+#include <mbedtls/entropy.h>
+#include <mbedtls/ctr_drbg.h>
+#include <mbedtls/pk.h>
+#include <mbedtls/ecp.h>
+#include <mbedtls/ecdsa.h>
+#include <mbedtls/md.h>
+#include <mbedtls/version.h>
 
-// ─────────────────── Pin Definitions ───────────────────────────
-#define OLED_SDA      21
-#define OLED_SCL      22
-#define OLED_WIDTH    128
-#define OLED_HEIGHT    32   // 0.96" SSD1306 is 128×64; we use 32 for 2-line display area
-#define OLED_RESET    -1
-#define OLED_I2C_ADDR 0x3C
+// ---------------- Pin & Protocol Configuration ----------------
+#define FW_VERSION        "1.0"
+#define SERIAL_BAUD       115200
 
-#define R307_RX       16    // ESP32 RX2 ← R307 TX
-#define R307_TX       17    // ESP32 TX2 → R307 RX
-#define R307_BAUD     57600
+#define R307_RX_PIN       4
+#define R307_TX_PIN       5
+#define R307_BAUD         57600
+#define ALLOWED_SLOT_1    1
+#define ALLOWED_SLOT_2    14
 
-#define GPIO_LEASH    32    // Capacitive touch or momentary button (INPUT_PULLDOWN)
-#define GPIO_KILL     0     // BOOT button (INPUT_PULLUP, active LOW)
-#define GPIO_LED_R    25    // Status LED Red   (or single RGB LED)
-#define GPIO_LED_G    26    // Status LED Green
+#define LEASH_BTN_PIN     2     // Tactile Dead-Man's Leash (active LOW)
+#define KILL_BTN_PIN      3     // Optional tactile Kill-Switch (active LOW)
+#define KILL_BOOT_PIN     9     // ESP32-C6 onboard BOOT button (active LOW)
+#define TAB_TX_PIN        20    // 115200 baud HW Serial1 -> CP2102 RXD -> Lenovo Tab
+#define TAB_RX_DUMMY      21    // Unused RX pin for UART1 tablet output
+#define TAB_BAUD          115200
 
-// ─────────────────── Constants ─────────────────────────────────
-#define HEARTBEAT_INTERVAL_MS   100   // leash heartbeat period
-#define LEASH_DEBOUNCE_MS        20   // debounce for GPIO32
-#define ENROLLED_SLOT             1   // enrolled finger slot ID in R307
+// ESP32-C6 has no capacitive touch peripheral, so tactile mode is always active.
+// Kept configurable via MODE command for protocol parity with WROOM-32 builds.
+#define TACTILE_MODE      true
+static bool tactileMode = TACTILE_MODE;
 
-// ─────────────────── Globals ───────────────────────────────────
-Adafruit_SSD1306   display(OLED_WIDTH, 64, &Wire, OLED_RESET);
-HardwareSerial     fpSerial(2);           // UART2 for R307
-Adafruit_Fingerprint finger(&fpSerial);
+static const unsigned long LEASH_INTERVAL_MS  = 25;   // <50ms Yellow-Zone cutoff requirement
+static const unsigned long FINGER_POLL_MS     = 80;   // Non-blocking R307 poll interval during SIGN_REQ
+static const unsigned long KILL_DEBOUNCE_MS   = 250;
 
-bool leashHeld       = false;
-bool killPending     = false;
-bool vaultConnected  = true;
-unsigned long lastHeartbeat = 0;
-unsigned long lastKillCheck  = 0;
+// ---------------- Globals ----------------
+Adafruit_Fingerprint finger = Adafruit_Fingerprint(&Serial1);
+static bool r307Ready = false;
 
-String oledLine1 = "IRONCLAD READY";
-String oledLine2 = "ZERO TOUCH MODE";
+static mbedtls_entropy_context  entropyCtx;
+static mbedtls_ctr_drbg_context ctrDrbgCtx;
+static mbedtls_pk_context       pkCtx;
+static char pubkeyHex[131]; // 65 bytes uncompressed (04 || X || Y) -> 130 hex chars + null
 
-// LED state machine
-enum LedState { LED_GREEN, LED_RED_STROBE, LED_YELLOW, LED_GREEN_PULSE, LED_OFF };
-LedState ledState   = LED_GREEN;
-unsigned long ledTs = 0;
-bool          ledOn = true;
+static unsigned long lastLeashMs  = 0;
+static unsigned long lastFingerMs = 0;
+static unsigned long lastKillMs   = 0;
+static bool killLatched           = false;
 
-// ─────────────────── OLED Helpers ──────────────────────────────
-void oledClear() {
-  display.clearDisplay();
+static String serialLineBuf       = "";
+
+// Active Red-Zone Challenge State
+static bool   signPending = false;
+static String reqId       = "";
+static String reqAction   = "";
+static String reqTarget   = "";
+
+// ---------------- Lenovo Tab Hardware-UART1 TX (GPIO 20 @ 115200 baud) ----------------
+static void tabBeginTx() {
+  Serial1.flush();
+  Serial1.end();
+  Serial1.begin(TAB_BAUD, SERIAL_8N1, TAB_RX_DUMMY, TAB_TX_PIN);
+  delay(5);
 }
 
-void oledUpdate() {
-  display.clearDisplay();
-  display.setTextSize(1);
-  display.setTextColor(SSD1306_WHITE);
-  display.setCursor(0, 4);
-  display.println(oledLine1.c_str());
-  display.setCursor(0, 20);
-  display.println(oledLine2.c_str());
-  display.display();
+static void tabEndTx() {
+  Serial1.flush();
+  Serial1.end();
+  // Hold GPIO 20 HIGH (UART idle) before returning Serial1 to R307 so CP2102 sees no glitch
+  pinMode(TAB_TX_PIN, OUTPUT);
+  digitalWrite(TAB_TX_PIN, HIGH);
+  Serial1.begin(R307_BAUD, SERIAL_8N1, R307_RX_PIN, R307_TX_PIN);
+  delay(5);
 }
 
-void setOLED(const char* l1, const char* l2) {
-  oledLine1 = l1;
-  oledLine2 = l2;
-  oledUpdate();
+static void tabShowReady() {
+  tabBeginTx();
+  Serial1.println();
+  Serial1.println(F("========================"));
+  Serial1.println(F("    IRONCLAD READY      "));
+  Serial1.println(F("========================"));
+  tabEndTx();
 }
 
-// ─────────────────── LED Helpers ───────────────────────────────
-void ledWrite(bool r, bool g) {
-  digitalWrite(GPIO_LED_R, r ? HIGH : LOW);
-  digitalWrite(GPIO_LED_G, g ? HIGH : LOW);
+static void tabShowChallenge(const String& action, const String& target) {
+  tabBeginTx();
+  Serial1.println();
+  Serial1.println(F("!! RED ZONE CHALLENGE !!"));
+  Serial1.print(F("ACT: "));
+  Serial1.println(action);
+  Serial1.print(F("TGT: "));
+  Serial1.println(target);
+  Serial1.println(F("HOLD LEASH + SCAN FINGER"));
+  Serial1.println(F("OR PRESS BOOT TO ABORT"));
+  tabEndTx();
 }
 
-void updateLED() {
-  unsigned long now = millis();
-  switch (ledState) {
-    case LED_GREEN:       ledWrite(false, true); break;
-    case LED_OFF:         ledWrite(false, false); break;
-    case LED_RED_STROBE:
-      if (now - ledTs > 100) { ledOn = !ledOn; ledTs = now; }
-      ledWrite(ledOn, false); break;
-    case LED_YELLOW:
-      if (now - ledTs > 300) { ledOn = !ledOn; ledTs = now; }
-      ledWrite(ledOn, ledOn); break;
-    case LED_GREEN_PULSE:
-      if (now - ledTs > 400) { ledOn = !ledOn; ledTs = now; }
-      ledWrite(false, ledOn); break;
+static void tabShowStatus(const char* statusLine) {
+  tabBeginTx();
+  Serial1.println();
+  Serial1.println(statusLine);
+  Serial1.println(F("========================"));
+  Serial1.println(F("    IRONCLAD READY      "));
+  Serial1.println(F("========================"));
+  tabEndTx();
+}
+
+// ---------------- Crypto Helpers (mbedTLS ECDSA P-256) ----------------
+static void bytesToHex(const uint8_t* in, size_t len, char* out) {
+  static const char hexChars[] = "0123456789abcdef";
+  for (size_t i = 0; i < len; i++) {
+    out[i * 2]     = hexChars[(in[i] >> 4) & 0x0F];
+    out[i * 2 + 1] = hexChars[in[i] & 0x0F];
+  }
+  out[len * 2] = '\0';
+}
+
+static bool initCryptoKeypair() {
+  mbedtls_entropy_init(&entropyCtx);
+  mbedtls_ctr_drbg_init(&ctrDrbgCtx);
+  mbedtls_pk_init(&pkCtx);
+
+  const char* pers = "ironclad_esp32c6_p256";
+  if (mbedtls_ctr_drbg_seed(&ctrDrbgCtx, mbedtls_entropy_func, &entropyCtx,
+                            (const unsigned char*)pers, strlen(pers)) != 0) {
+    return false;
+  }
+
+  if (mbedtls_pk_setup(&pkCtx, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY)) != 0) {
+    return false;
+  }
+
+  if (mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, mbedtls_pk_ec(pkCtx),
+                          mbedtls_ctr_drbg_random, &ctrDrbgCtx) != 0) {
+    return false;
+  }
+
+  // Export SubjectPublicKeyInfo DER (last 65 bytes = uncompressed point 04 || X || Y)
+  uint8_t derBuf[128];
+  int derLen = mbedtls_pk_write_pubkey_der(&pkCtx, derBuf, sizeof(derBuf));
+  if (derLen < 65) {
+    return false;
+  }
+
+  const uint8_t* rawUncompressed = derBuf + sizeof(derBuf) - 65;
+  if (rawUncompressed[0] != 0x04) {
+    return false;
+  }
+
+  bytesToHex(rawUncompressed, 65, pubkeyHex);
+  return true;
+}
+
+static bool signPayloadDerHex(const String& payload, char* sigHexOut, size_t sigHexOutSize) {
+  uint8_t hash[32];
+  const mbedtls_md_info_t* mdInfo = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+  if (mdInfo == nullptr) return false;
+
+  if (mbedtls_md(mdInfo, (const unsigned char*)payload.c_str(), payload.length(), hash) != 0) {
+    return false;
+  }
+
+  uint8_t sigBuf[MBEDTLS_ECDSA_MAX_LEN];
+  size_t sigLen = 0;
+
+#if MBEDTLS_VERSION_MAJOR >= 3
+  int ret = mbedtls_pk_sign(&pkCtx, MBEDTLS_MD_SHA256, hash, sizeof(hash),
+                            sigBuf, sizeof(sigBuf), &sigLen,
+                            mbedtls_ctr_drbg_random, &ctrDrbgCtx);
+#else
+  int ret = mbedtls_pk_sign(&pkCtx, MBEDTLS_MD_SHA256, hash, sizeof(hash),
+                            sigBuf, &sigLen,
+                            mbedtls_ctr_drbg_random, &ctrDrbgCtx);
+#endif
+
+  if (ret != 0 || (sigLen * 2 + 1) > sigHexOutSize) {
+    return false;
+  }
+
+  bytesToHex(sigBuf, sigLen, sigHexOut);
+  return true;
+}
+
+// ---------------- Hardware Input Helpers ----------------
+static inline bool isLeashHeld() {
+  // Tactile pushbutton on GPIO 2 (active LOW with INPUT_PULLUP)
+  (void)tactileMode;
+  return (digitalRead(LEASH_BTN_PIN) == LOW);
+}
+
+static inline bool isKillPressed() {
+  return (digitalRead(KILL_BOOT_PIN) == LOW) || (digitalRead(KILL_BTN_PIN) == LOW);
+}
+
+// ---------------- NDJSON Messaging & Lightweight Parser ----------------
+static void sendHello() {
+  Serial.print(F("{\"type\":\"HELLO\",\"pubkey\":\""));
+  Serial.print(pubkeyHex);
+  Serial.print(F("\",\"fw\":\""));
+  Serial.print(F(FW_VERSION));
+  Serial.print(F("\",\"r307\":"));
+  Serial.print(r307Ready ? F("true") : F("false"));
+  Serial.println(F("}"));
+}
+
+static void sendLeashTelemetry(bool held) {
+  Serial.print(F("{\"type\":\"LEASH\",\"held\":"));
+  Serial.print(held ? F("true") : F("false"));
+  Serial.print(F(",\"touch_val\":"));
+  Serial.print(held ? 0 : 100);
+  Serial.println(F("}"));
+}
+
+static void sendSignAborted(const String& id) {
+  Serial.print(F("{\"type\":\"SIGN_RES\",\"id\":\""));
+  Serial.print(id);
+  Serial.println(F("\",\"status\":\"ABORTED\"}"));
+}
+
+static void sendSignApproved(const String& id, const char* sigHex) {
+  Serial.print(F("{\"type\":\"SIGN_RES\",\"id\":\""));
+  Serial.print(id);
+  Serial.print(F("\",\"status\":\"APPROVED\",\"sig\":\""));
+  Serial.print(sigHex);
+  Serial.println(F("\"}"));
+}
+
+// Extract a JSON string value for a given key (e.g., "id":"req_01")
+static String extractJsonString(const String& json, const char* key) {
+  String pattern = "\"";
+  pattern += key;
+  pattern += "\"";
+
+  int keyIdx = json.indexOf(pattern);
+  if (keyIdx < 0) return "";
+
+  int colonIdx = json.indexOf(':', keyIdx + pattern.length());
+  if (colonIdx < 0) return "";
+
+  int firstQuote = json.indexOf('"', colonIdx + 1);
+  if (firstQuote < 0) return "";
+
+  String value = "";
+  for (int i = firstQuote + 1; i < (int)json.length(); i++) {
+    char c = json.charAt(i);
+    if (c == '\\' && i + 1 < (int)json.length()) {
+      value += json.charAt(++i);
+    } else if (c == '"') {
+      return value;
+    } else {
+      value += c;
+    }
+  }
+  return "";
+}
+
+static void handleIncomingLine(String line) {
+  line.trim();
+  if (line.length() == 0) return;
+
+  if (line == "PING") {
+    sendHello();
+    return;
+  }
+
+  String msgType = extractJsonString(line, "type");
+  if (msgType == "PING") {
+    sendHello();
+  } else if (msgType == "MODE") {
+    tactileMode = (line.indexOf("false") < 0); // ESP32-C6 always uses tactile pin
+    sendHello();
+  } else if (msgType == "SIGN_REQ") {
+    reqId     = extractJsonString(line, "id");
+    reqAction = extractJsonString(line, "action");
+    reqTarget = extractJsonString(line, "target");
+
+    if (reqId.length() > 0) {
+      signPending = true;
+      tabShowChallenge(reqAction, reqTarget);
+    }
   }
 }
 
-void setLED(const char* state) {
-  String s = state;
-  if      (s == "green")       ledState = LED_GREEN;
-  else if (s == "red_strobe")  ledState = LED_RED_STROBE;
-  else if (s == "yellow")      ledState = LED_YELLOW;
-  else if (s == "green_pulse") ledState = LED_GREEN_PULSE;
-  else                         ledState = LED_OFF;
-}
-
-// ─────────────────── JSON Output ───────────────────────────────
-void sendJSON(StaticJsonDocument<256>& doc) {
-  String out;
-  serializeJson(doc, out);
-  Serial.println(out);
-}
-
-void sendEvent(const char* type, const char* msg) {
-  StaticJsonDocument<256> doc;
-  doc["type"] = type;
-  doc["msg"]  = msg;
-  doc["ts"]   = millis();
-  sendJSON(doc);
-}
-
-void sendLeashHeartbeat(bool held) {
-  StaticJsonDocument<128> doc;
-  doc["type"]  = "leash_heartbeat";
-  doc["held"]  = held;
-  doc["ts"]    = millis();
-  sendJSON(doc);
-}
-
-void sendLeashRelease() {
-  StaticJsonDocument<128> doc;
-  doc["type"] = "leash_release";
-  doc["ts"]   = millis();
-  sendJSON(doc);
-}
-
-void sendFingerprintResult(int slot, bool ok, const char* msg) {
-  StaticJsonDocument<128> doc;
-  doc["type"] = "fingerprint_scan";
-  doc["slot"] = slot;
-  doc["ok"]   = ok;
-  doc["msg"]  = msg;
-  doc["ts"]   = millis();
-  sendJSON(doc);
-}
-
-void sendKillSwitch() {
-  StaticJsonDocument<64> doc;
-  doc["type"] = "kill_switch";
-  doc["ts"]   = millis();
-  sendJSON(doc);
-}
-
-// ─────────────────── R307 Fingerprint ──────────────────────────
-int getFingerprintID() {
-  uint8_t p = finger.getImage();
-  if (p == FINGERPRINT_NOFINGER) return -2;   // no finger
-  if (p != FINGERPRINT_OK)       return -1;   // error
-
-  p = finger.image2Tz();
-  if (p != FINGERPRINT_OK) return -1;
-
-  p = finger.fingerSearch();
-  if (p == FINGERPRINT_OK)       return finger.fingerID;
-  if (p == FINGERPRINT_NOTFOUND) return 0;    // 0 = not matched
-  return -1;
-}
-
-void checkFingerprint() {
-  int id = getFingerprintID();
-  if (id == -2) return;  // no finger placed
-
-  if (id == ENROLLED_SLOT) {
-    setOLED("FINGER OK", "SLOT 1 VERIFIED");
-    setLED("green_pulse");
-    sendFingerprintResult(1, true, "Enrolled finger verified");
-  } else if (id == 0) {
-    setOLED("BIOMETRIC", "REJECTED");
-    setLED("red_strobe");
-    sendFingerprintResult(99, false, "BIOMETRIC REJECTED — UNAUTHORIZED FINGER");
-    delay(1500);
-  } else {
-    setOLED("SCAN ERROR", "RETRY");
-    setLED("red_strobe");
-    sendFingerprintResult(-1, false, "Sensor error — retry");
-  }
-}
-
-// ─────────────────── Host Command Parser ───────────────────────
-void parseHostCommand(const String& line) {
-  StaticJsonDocument<512> doc;
-  DeserializationError err = deserializeJson(doc, line);
-  if (err) return;  // ignore malformed
-
-  const char* cmd = doc["cmd"] | "";
-
-  if (strcmp(cmd, "oled_update") == 0) {
-    const char* l1 = doc["line1"] | "IRONCLAD";
-    const char* l2 = doc["line2"] | "";
-    setOLED(l1, l2);
-    if (doc.containsKey("led")) setLED(doc["led"]);
-  }
-  else if (strcmp(cmd, "set_led") == 0) {
-    setLED(doc["state"] | "green");
-  }
-  else if (strcmp(cmd, "ping") == 0) {
-    sendEvent("pong", "Hardware wallet alive");
-  }
-  else if (strcmp(cmd, "get_status") == 0) {
-    StaticJsonDocument<256> resp;
-    resp["type"]  = "status";
-    resp["leash"] = leashHeld;
-    resp["vault"] = vaultConnected;
-    resp["fw"]    = "ironclad_esp32.ino v1.0";
-    resp["ts"]    = millis();
-    sendJSON(resp);
-  }
-}
-
-// ─────────────────── Setup ─────────────────────────────────────
-void setup() {
-  Serial.begin(115200);
-  while (!Serial) delay(10);
-
-  // GPIO
-  pinMode(GPIO_LEASH, INPUT_PULLDOWN);   // GPIO32 capacitive leash
-  pinMode(GPIO_KILL,  INPUT_PULLUP);     // GPIO0  BOOT kill (active LOW)
-  pinMode(GPIO_LED_R, OUTPUT);
-  pinMode(GPIO_LED_G, OUTPUT);
-
-  // OLED
-  Wire.begin(OLED_SDA, OLED_SCL);
-  if (!display.begin(SSD1306_SWITCHCAPVCC, OLED_I2C_ADDR)) {
-    Serial.println(F("{\"type\":\"error\",\"msg\":\"OLED init failed\"}"));
-    // Continue without OLED
-  }
-  display.setRotation(0);
-  display.clearDisplay();
-  display.display();
-
-  // R307 fingerprint sensor
-  fpSerial.begin(R307_BAUD, SERIAL_8N1, R307_RX, R307_TX);
-  finger.begin(R307_BAUD);
-  if (finger.verifyPassword()) {
-    sendEvent("sensor_ok", "R307 fingerprint sensor verified");
-  } else {
-    sendEvent("sensor_error", "R307 fingerprint sensor NOT found — check wiring");
-  }
-
-  // Initial display
-  setOLED("IRONCLAD READY", "ZERO TOUCH MODE");
-  ledState = LED_GREEN;
-
-  // Boot message
-  StaticJsonDocument<256> bootDoc;
-  bootDoc["type"]    = "boot";
-  bootDoc["fw"]      = "ironclad_esp32.ino v1.0";
-  bootDoc["gpio_leash"] = GPIO_LEASH;
-  bootDoc["gpio_kill"]  = GPIO_KILL;
-  bootDoc["protocol"]   = "NDJSON/115200";
-  sendJSON(bootDoc);
-}
-
-// ─────────────────── Main Loop ─────────────────────────────────
-void loop() {
-  unsigned long now = millis();
-
-  // ── 1. Update LED animation ──────────────────────────────────
-  updateLED();
-
-  // ── 2. Dead-Man's Leash (GPIO32) ────────────────────────────
-  bool leashPin = (digitalRead(GPIO_LEASH) == HIGH);
-  if (leashPin != leashHeld) {
-    delay(LEASH_DEBOUNCE_MS);
-    leashPin = (digitalRead(GPIO_LEASH) == HIGH);
-    if (leashPin != leashHeld) {
-      leashHeld = leashPin;
-      if (!leashHeld) {
-        // Immediate release — send right away
-        sendLeashRelease();
-        setOLED("LEASH RELEASED", "HALTED");
+static void pollSerialCommands() {
+  while (Serial.available() > 0) {
+    char c = (char)Serial.read();
+    if (c == '\n') {
+      handleIncomingLine(serialLineBuf);
+      serialLineBuf = "";
+    } else if (c != '\r') {
+      if (serialLineBuf.length() < 512) {
+        serialLineBuf += c;
+      } else {
+        // Guard against runaway line without newline
+        serialLineBuf = "";
       }
     }
   }
-  if (leashHeld && (now - lastHeartbeat >= HEARTBEAT_INTERVAL_MS)) {
-    sendLeashHeartbeat(true);
-    lastHeartbeat = now;
-  }
-
-  // ── 3. BOOT Kill-Switch (GPIO0, active LOW) ──────────────────
-  if (digitalRead(GPIO_KILL) == LOW && !killPending) {
-    killPending = true;
-    delay(50);  // debounce
-    if (digitalRead(GPIO_KILL) == LOW) {
-      sendKillSwitch();
-      setOLED("KILL SWITCH", "ACTIVATED");
-      setLED("off");
-    }
-  }
-  if (digitalRead(GPIO_KILL) == HIGH) killPending = false;
-
-  // ── 4. R307 Fingerprint scan (polls continuously) ────────────
-  checkFingerprint();
-
-  // ── 5. Host command parser (NDJSON from app.py --serial) ─────
-  if (Serial.available()) {
-    String line = Serial.readStringUntil('\n');
-    line.trim();
-    if (line.length() > 0) parseHostCommand(line);
-  }
-
-  delay(10);  // 100Hz tick
 }
 
-/*
- * ─────────────────── Enrollment Sketch (run once) ───────────────
- * To enroll finger slot 1, run this once separately via Serial Monitor:
- *
- *   finger.enroll(1);   // enroll into slot 1
- *
- * Or use the Adafruit fingerprint enrollment example sketch.
- * ──────────────────────────────────────────────────────────────────
- */
+// Non-blocking R307 check; returns true ONLY if enrolled finger (Slot 1 or 14) matches
+static bool checkFingerprintMatch() {
+  if (!r307Ready) {
+    // Self-heal if sensor wasn't awake during setup
+    Serial1.end();
+    Serial1.begin(R307_BAUD, SERIAL_8N1, R307_RX_PIN, R307_TX_PIN);
+    r307Ready = finger.verifyPassword();
+    if (!r307Ready) return false;
+  }
+
+  uint8_t p = finger.getImage();
+  if (p != FINGERPRINT_OK) return false;
+
+  p = finger.image2Tz();
+  if (p != FINGERPRINT_OK) return false;
+
+  p = finger.fingerSearch();
+  if (p != FINGERPRINT_OK) return false;
+
+  return (finger.fingerID == ALLOWED_SLOT_1 || finger.fingerID == ALLOWED_SLOT_2);
+}
+
+// ---------------- Arduino Setup & Non-Blocking Loop ----------------
+void setup() {
+  Serial.begin(SERIAL_BAUD);
+
+  pinMode(LEASH_BTN_PIN, INPUT_PULLUP);
+  pinMode(KILL_BTN_PIN,  INPUT_PULLUP);
+  pinMode(KILL_BOOT_PIN, INPUT_PULLUP);
+
+  pinMode(TAB_TX_PIN, OUTPUT);
+  digitalWrite(TAB_TX_PIN, HIGH);
+  delay(20);
+
+  // Show READY on tablet first, then hand Serial1 back to R307 and verify sensor
+  tabShowReady();
+  delay(600);
+  finger.begin(R307_BAUD);
+  Serial1.end();
+  Serial1.begin(R307_BAUD, SERIAL_8N1, R307_RX_PIN, R307_TX_PIN);
+  for (int attempt = 0; attempt < 5 && !r307Ready; attempt++) {
+    r307Ready = finger.verifyPassword();
+    if (!r307Ready) delay(150);
+  }
+
+  // Generate on-chip ECDSA P-256 keypair (private key never leaves ESP32 RAM)
+  if (!initCryptoKeypair()) {
+    strcpy(pubkeyHex, "ERROR_KEYGEN");
+  }
+
+  delay(100);
+  sendHello();
+}
+
+void loop() {
+  unsigned long now = millis();
+
+  // 1. Read incoming NDJSON commands from Python --serial bridge
+  pollSerialCommands();
+
+  // 2. Stream Dead-Man's Leash state every 25ms uninterrupted (<50ms cutoff)
+  bool leashHeld = isLeashHeld();
+  if (now - lastLeashMs >= LEASH_INTERVAL_MS) {
+    lastLeashMs = now;
+    sendLeashTelemetry(leashHeld);
+  }
+
+  // 3. Immediate Kill-Switch check (BOOT GPIO 9 or Tactile GPIO 3)
+  bool killPressed = isKillPressed();
+  if (!killPressed) {
+    killLatched = false;
+  } else if (!killLatched && (now - lastKillMs >= KILL_DEBOUNCE_MS)) {
+    killLatched = true;
+    lastKillMs  = now;
+
+    if (signPending) {
+      sendSignAborted(reqId);
+      signPending = false;
+      reqId = "";
+      tabShowStatus("!! ABORTED BY KILL-SWITCH !!");
+    }
+  }
+
+  // 4. Two-Hand Interlock State Machine during Red-Zone SIGN_REQ
+  if (signPending && leashHeld && (now - lastFingerMs >= FINGER_POLL_MS)) {
+    lastFingerMs = now;
+
+    if (checkFingerprintMatch()) {
+      // Re-verify leash is STILL held right after biometric match
+      if (isLeashHeld() && !isKillPressed()) {
+        String payload = reqId + ":" + reqAction + ":" + reqTarget;
+        char sigHex[MBEDTLS_ECDSA_MAX_LEN * 2 + 1];
+
+        if (signPayloadDerHex(payload, sigHex, sizeof(sigHex))) {
+          sendSignApproved(reqId, sigHex);
+          tabShowStatus("++ APPROVED & SIGNED ++");
+        } else {
+          sendSignAborted(reqId);
+          tabShowStatus("!! SIGNING ERROR !!");
+        }
+        signPending = false;
+        reqId = "";
+      }
+    }
+  }
+}
