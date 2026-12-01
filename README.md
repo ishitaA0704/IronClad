@@ -40,6 +40,9 @@ Exposed via `ironclad_mcp.py` (`stdio` JSON-RPC) to Claude Desktop, Cursor, VS C
 - `read_workspace_file`
 - `write_workspace_file`
 - `delete_workspace_file`
+- `list_windows_folder`
+- `read_windows_file`
+- `write_or_delete_windows_file`
 
 ## Quickstart & Commands
 ```bash
@@ -54,11 +57,11 @@ python scripts/install_hooks.py
 ```
 
 ## Recent wHACKiest Engineering Activity
+- `de93977` whack: add native protected windows desktop folder tools
+- `4930441` scribble: update personalized README [skip ci]
 - `580c172` Merge branch 'main' of https://github.com/ishitaA0704/IronClad
 - `b399b35` unbreak: untrack runtime sqlite audit database
 - `460c040` scribble: update personalized README [skip ci]
 - `e92c922` Merge pull request #7 from ishitaA0704/feature/Sandeep
 - `1352bbf` Integrating hardware with software
 - `f974ad6` scribble: update personalized README [skip ci]
-- `aacacec` Merge pull request #6 from ishitaA0704/feature/Sandeep
-- `638e81c` feat(firmware): add verified ESP32-C6 mbedtls P-256 + R307 + tablet rig firmware
