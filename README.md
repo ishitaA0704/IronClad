@@ -54,11 +54,11 @@ python scripts/install_hooks.py
 ```
 
 ## Recent wHACKiest Engineering Activity
+- `6de6307` Merge branch 'main' of https://github.com/ishitaA0704/IronClad
+- `fa20dc1` feat: Chatbot integration
+- `004f865` scribble: update personalized README [skip ci]
 - `6d4cd47` Merge pull request #5 from ishitaA0704/feature/brownic1
 - `63df430` Merge pull request #4 from ishitaA0704/feature/Sandeep
 - `2f55b53` Fixed unecessary files
 - `9bd1bb4` Sole hardware commited
 - `b3ee5b4` scribble: update documentation for README.md
-- `2d9e753` brownie challenge 1 \
-- `f6f324b` Merge pull request #2 from ishitaA0704/feature/Sandeep
-- `7e68c14` Further progress in hardware
