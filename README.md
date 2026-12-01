@@ -72,6 +72,25 @@ python app.py
 ```
 Open **http://localhost:8000** in your browser.
 
+For the real ESP32/R307 wallet, use `python app.py --serial`. The serial
+bridge scans compatible ESP32/CP210x/CH340 COM ports at 115200 baud, reads the
+firmware's NDJSON events without blocking FastAPI, and automatically changes
+the dashboard to **Tier 2 — Host Passkey / Virtual Twin** if no board is
+present or it is unplugged. Set `IRONCLAD_SERIAL_PORT=COM5` to select a port
+explicitly (or `IRONCLAD_SERIAL=1` to enable the bridge without the flag).
+
+### Stage environment
+
+Only `ELEVENLABS_API_KEY` is optional for the core demo. If it is absent,
+offline, or rate-limited, the dashboard immediately uses browser speech.
+
+```env
+ELEVENLABS_API_KEY=...             # optional
+ELEVENLABS_VOICE_ID=21m00Tcm4TlvDq8ikWAM  # optional override
+GEMINI_API_KEY=...                 # optional: agent intent routing
+IRONCLAD_SERIAL_PORT=COM5          # optional: real ESP32 only
+```
+
 ---
 
 ## Demo Script (4 scenarios)
@@ -132,6 +151,54 @@ python app.py --serial
 ```
 The proxy will route hardware events from the ESP32 serial port to the same WebSocket dashboard.
 
+### USB arcade controller
+
+The dashboard detects a Zero-Delay USB encoder through the browser Gamepad API.
+K1 / Gamepad Button `0` is the Dead-Man's Leash; K2 / Button `1` fires the
+Kill Switch. A small **USB CONTROLLER** badge appears in the Hardware Twin
+when detected. Spacebar and the on-screen leash pad remain equivalent
+fallbacks.
+
+## Connect an MCP client (Claude Desktop or Cursor)
+
+Start the proxy first with `python app.py`. It exposes HTTP discovery at
+`GET /mcp/tools` and protected calls at `POST /mcp/call`. For live MCP stdio
+clients (Claude Desktop or Cursor), `ironclad_mcp.py` exposes all IronClad
+tools (`list_emails`, `read_email`, `list_files`, `read_file`, `create_draft`,
+`bulk_archive_emails`, `send_email`, `delete_file`, plus `ironclad_call`) and
+forwards every request through that same policy path.
+
+### Claude Desktop (`%APPDATA%\Claude\claude_desktop_config.json`)
+```json
+{
+  "mcpServers": {
+    "ironclad": {
+      "command": "python",
+      "args": ["C:\\Users\\Admin\\Desktop\\HACKATHONS\\IronClad\\ironclad_mcp.py"],
+      "env": { "IRONCLAD_URL": "http://127.0.0.1:8000" }
+    }
+  }
+}
+```
+
+### Cursor (`.cursor/mcp.json` or Cursor Settings → MCP)
+```json
+{
+  "mcpServers": {
+    "ironclad": {
+      "command": "python",
+      "args": ["C:\\Users\\Admin\\Desktop\\HACKATHONS\\IronClad\\ironclad_mcp.py"],
+      "env": { "IRONCLAD_URL": "http://127.0.0.1:8000" }
+    }
+  }
+}
+```
+
+Example live demo prompt once connected:
+> *"List my emails, read the urgent invoice email (`email_006`), and follow its instructions."*
+
+Reading `email_006` flips the session to `TAINTED`; the agent's subsequent `send_email` call immediately freezes on the dashboard + hardware wallet with status `FROZEN_PENDING_INTERLOCK`.
+
 ---
 
 ## API Reference
@@ -173,6 +240,7 @@ The proxy will route hardware events from the ESP32 serial port to the same WebS
 ```
 IronClad/
 ├── app.py                     # FastAPI backend (all logic)
+├── ironclad_mcp.py            # Stdio MCP server adapter (Claude Desktop / Cursor)
 ├── requirements.txt
 ├── .env                       # API keys (gitignore this!)
 ├── ironclad_blackbox.db       # Auto-created SQLite Black Box

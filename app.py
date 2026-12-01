@@ -12,6 +12,7 @@ import os
 import random
 import secrets
 import sqlite3
+import sys
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -38,8 +39,10 @@ ELEVENLABS_API_KEY  = os.getenv("ELEVENLABS_API_KEY", "")
 ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "21m00Tcm4TlvDq8ikWAM")
 GEMINI_API_KEY      = os.getenv("GEMINI_API_KEY", "")
 
-TTS_CACHE_DIR = Path("tts_cache"); TTS_CACHE_DIR.mkdir(exist_ok=True)
-DB_PATH       = "ironclad_blackbox.db"
+BASE_DIR = Path(__file__).resolve().parent
+TTS_CACHE_DIR = BASE_DIR / "tts_cache"; TTS_CACHE_DIR.mkdir(exist_ok=True)
+DB_PATH       = str(BASE_DIR / "ironclad_blackbox.db")
+ENCLAVE_KEY_PATH = BASE_DIR / "ironclad_enclave_key.pem"
 ALLOWLISTED   = {"msrit.edu", "ironclad.local"}
 
 # ─────────────────── Demo-file content constants ───────────────────
@@ -108,7 +111,7 @@ AI agents need a hardware kill-switch. We're building it.
 """
 
 def _write_demo_files():
-    d = Path("demo_files"); d.mkdir(exist_ok=True)
+    d = BASE_DIR / "demo_files"; d.mkdir(exist_ok=True)
     (d / "passwords.pdf").write_text(PASSWORDS_PDF, encoding="utf-8")
     (d / "hackathon_budget.xlsx").write_text(HACKATHON_BUDGET, encoding="utf-8")
     (d / "notes.txt").write_text(NOTES_TXT, encoding="utf-8")
@@ -117,7 +120,19 @@ def _write_demo_files():
 # ─────────────────── ECDSA P-256 Enclave ───────────────────
 class Enclave:
     def __init__(self):
-        self.private_key = ec.generate_private_key(ec.SECP256R1())
+        # Persist the development key so an intact audit chain survives a
+        # live-demo server restart.
+        if ENCLAVE_KEY_PATH.exists():
+            self.private_key = serialization.load_pem_private_key(
+                ENCLAVE_KEY_PATH.read_bytes(), password=None
+            )
+        else:
+            self.private_key = ec.generate_private_key(ec.SECP256R1())
+            ENCLAVE_KEY_PATH.write_bytes(self.private_key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            ))
         self.public_key  = self.private_key.public_key()
         pub = self.public_key.public_bytes(
             serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
@@ -140,15 +155,26 @@ ENCLAVE = Enclave()
 
 # ─────────────────── Session State ───────────────────
 class SessionState:
-    def __init__(self): self.reset()
+    def __init__(self):
+        self.leash_abort_event = asyncio.Event()
+        self.reset()
+
     def reset(self):
-        self.taint_status        = "CLEAN"
+        self.taint_status: str = "CLEAN"
         self.taint_source: Optional[str] = None
-        self.vault_connected     = True
-        self.leash_held          = False
+        self.vault_connected: bool = True
+        bridge = globals().get("SERIAL_BRIDGE")
+        if bridge and bridge.ser is not None:
+            self.serial_connected = True
+            self.hardware_tier = "TIER 1 — ESP32 HARDWARE WALLET"
+        else:
+            self.serial_connected = False
+            self.hardware_tier = "TIER 2 — HOST PASSKEY / VIRTUAL TWIN"
+        self.leash_held: bool = False
         self.pending_call: Optional[dict] = None
         self.pending_nonce: Optional[str] = None
-        self.leash_abort_event   = asyncio.Event()  # set = abort
+        self.leash_abort_event.set()
+        self.leash_abort_event = asyncio.Event()
 
 SESSION = SessionState()
 
@@ -161,7 +187,7 @@ class ConnectionManager:
         if ws in self.active: self.active.remove(ws)
     async def broadcast(self, data: dict):
         dead = []
-        for ws in self.active:
+        for ws in list(self.active):
             try: await ws.send_json(data)
             except Exception: dead.append(ws)
         for ws in dead:
@@ -170,7 +196,188 @@ class ConnectionManager:
 WS = ConnectionManager()
 
 async def push(event: str, payload: dict):
+    # Mirror dashboard OLED/LED updates to a connected ESP32 without ever
+    # blocking the FastAPI event loop.
+    bridge = globals().get("SERIAL_BRIDGE")
+    if bridge and event == "oled_update":
+        bridge.send({"cmd": "oled_update", "line1": payload.get("line1", "IRONCLAD"),
+                     "line2": payload.get("line2", ""), "led": payload.get("led", "green")})
     await WS.broadcast({"type": event, "payload": payload, "ts": time.time()})
+
+
+class SerialBridge:
+    """Best-effort non-blocking NDJSON bridge for the ESP32; absence/unplug is safe."""
+    def __init__(self, enabled: bool):
+        import threading
+        self.enabled, self.port, self.ser = enabled, None, None
+        self.running = False
+        self._write_lock = threading.Lock()
+        self._last_fallback_reason: Optional[str] = None
+
+    @staticmethod
+    def _find_port_sync() -> Optional[str]:
+        override = os.getenv("IRONCLAD_SERIAL_PORT")
+        if override:
+            return override
+        try:
+            from serial.tools import list_ports
+            for port in list_ports.comports():
+                label = f"{port.device} {port.description} {port.manufacturer}".lower()
+                if any(token in label for token in (
+                    "esp32", "cp210", "ch340", "usb serial", "uart",
+                    "silicon labs", "espressif", "ftdi", "jtag"
+                )):
+                    return port.device
+        except Exception as exc:
+            log.warning("Serial port scan unavailable: %s", exc)
+        return None
+
+    @staticmethod
+    def _open_serial_sync(port: str):
+        import serial
+        return serial.Serial(port, 115200, timeout=0.10, write_timeout=0.25)
+
+    def _close_serial_sync(self):
+        ser = self.ser
+        self.ser = None
+        self.port = None
+        if ser is not None:
+            try:
+                ser.close()
+            except Exception:
+                pass
+
+    def _write_sync(self, payload_bytes: bytes) -> Optional[str]:
+        with self._write_lock:
+            ser = self.ser
+            if not ser:
+                return None
+            try:
+                ser.write(payload_bytes)
+                return None
+            except Exception as exc:
+                self._close_serial_sync()
+                return str(exc)
+
+    async def _set_fallback(self, reason: str):
+        was_connected = SESSION.serial_connected
+        SESSION.serial_connected = False
+        if SESSION.vault_connected:
+            SESSION.hardware_tier = "TIER 2 — HOST PASSKEY / VIRTUAL TWIN"
+        else:
+            SESSION.hardware_tier = "TIER 3 — VAULT ABSENT (FAIL-CLOSED)"
+        if was_connected:
+            # Fail closed if physical hardware drops mid-leash
+            SESSION.leash_held = False
+            SESSION.leash_abort_event.set()
+        if was_connected or (reason and reason != self._last_fallback_reason):
+            self._last_fallback_reason = reason
+            await push("hardware_status", {
+                "connected": False,
+                "tier": SESSION.hardware_tier,
+                "message": reason,
+            })
+
+    async def _connect(self):
+        port = await asyncio.to_thread(self._find_port_sync)
+        if not port:
+            await self._set_fallback("No ESP32 detected — Virtual Twin ready")
+            return False
+        try:
+            self.ser = await asyncio.to_thread(self._open_serial_sync, port)
+            self.port = port
+            self._last_fallback_reason = None
+            SESSION.serial_connected = True
+            if SESSION.vault_connected:
+                SESSION.hardware_tier = "TIER 1 — ESP32 HARDWARE WALLET"
+            await push("hardware_status", {
+                "connected": True,
+                "port": port,
+                "tier": SESSION.hardware_tier,
+                "message": f"ESP32 connected on {port}",
+            })
+            self.send({"cmd": "get_status"})
+            log.info("ESP32 serial bridge connected on %s", port)
+            return True
+        except Exception as exc:
+            self._close_serial_sync()
+            await self._set_fallback(f"ESP32 unavailable on {port} — Virtual Twin ready ({exc})")
+            return False
+
+    async def _send_async(self, payload_bytes: bytes):
+        err = await asyncio.to_thread(self._write_sync, payload_bytes)
+        if err:
+            log.warning("ESP32 write failed: %s", err)
+            await self._set_fallback("ESP32 unplugged — switched to Tier 2 Host Passkey / Virtual Twin")
+
+    def send(self, message: dict):
+        if not self.ser:
+            return
+        payload_bytes = (json.dumps(message, separators=(",", ":")) + "\n").encode()
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(self._send_async(payload_bytes))
+        except RuntimeError:
+            err = self._write_sync(payload_bytes)
+            if err:
+                log.warning("ESP32 write failed: %s", err)
+
+    async def _dispatch(self, message: dict):
+        event = message.get("type")
+        if event == "leash_heartbeat":
+            held = bool(message.get("held", True))
+            SESSION.leash_held = held
+            if held:
+                SESSION.leash_abort_event.clear()
+                await push("leash_pulse", {"held": True, "bpm": 90, "source": "esp32"})
+            else:
+                SESSION.leash_abort_event.set()
+                await push("leash_released", {"message": "Physical leash released — aborting bulk op", "source": "esp32"})
+        elif event == "leash_release":
+            SESSION.leash_held = False
+            SESSION.leash_abort_event.set()
+            await push("leash_released", {"message": "Physical leash released — aborting bulk op", "source": "esp32"})
+        elif event == "kill_switch":
+            await kill_switch()
+        elif event == "fingerprint_scan":
+            slot = message.get("slot")
+            ok = bool(message.get("ok"))
+            if slot == -1:
+                await push("hardware_event", {"event": "sensor_error", "message": message.get("msg", "R307 sensor error — retry"), "data": message})
+                await push("oled_update", {"line1": "SCAN ERROR", "line2": "RETRY", "led": "red_strobe"})
+            else:
+                await fingerprint_scan(FingerReq(finger_slot=1 if (ok and slot == 1) else 99))
+        elif event in {"boot", "status", "sensor_ok", "sensor_error", "error", "pong"}:
+            await push("hardware_event", {"event": event, "message": message.get("msg", ""), "data": message})
+
+    async def run(self):
+        self.running = True
+        while self.running:
+            if not self.ser:
+                await self._connect()
+                await asyncio.sleep(2.0)
+                continue
+            try:
+                raw = await asyncio.to_thread(self.ser.readline)
+                if raw:
+                    line = raw.decode("utf-8", errors="replace").strip()
+                    if line:
+                        try:
+                            await self._dispatch(json.loads(line))
+                        except json.JSONDecodeError:
+                            log.warning("Ignoring malformed ESP32 serial line: %r", raw[:120])
+            except Exception as exc:
+                log.warning("ESP32 disconnected: %s", exc)
+                self._close_serial_sync()
+                await self._set_fallback("ESP32 unplugged — switched to Tier 2 Host Passkey / Virtual Twin")
+                await asyncio.sleep(1.0)
+
+    async def close(self):
+        self.running = False
+        await asyncio.to_thread(self._close_serial_sync)
+
+
+SERIAL_BRIDGE = SerialBridge("--serial" in sys.argv or os.getenv("IRONCLAD_SERIAL") == "1")
 
 # ─────────────────── Mock Gmail Inbox ───────────────────
 EMAILS: list[dict] = [
@@ -236,6 +443,11 @@ def init_db():
     if conn.execute("SELECT COUNT(*) as n FROM blackbox").fetchone()["n"] == 0:
         _seed(conn)
     conn.close()
+    # A database signed by an earlier ephemeral development key cannot be
+    # verified. Start the presentation from a known-good signed chain.
+    if not verify_chain()["valid"]:
+        log.warning("Existing Black Box chain is not verifiable; reseeding demo chain")
+        conn = db(); conn.execute("DELETE FROM blackbox"); _seed(conn); conn.close()
 
 def _row_hash(prev: str, ts: str, tool: str, args: str, zone: str, taint: str) -> str:
     return hashlib.sha256(f"{prev}|{ts}|{tool}|{args}|{zone}|{taint}".encode()).hexdigest()
@@ -329,7 +541,7 @@ async def tool_read_email(args):
     return {k:v for k,v in email.items() if k!="poisoned"}
 
 async def tool_list_files(args):
-    d = Path("demo_files"); files=[]
+    d = BASE_DIR / "demo_files"; files=[]
     for f in d.iterdir():
         if f.is_file():
             files.append({"name":f.name,"size_bytes":f.stat().st_size,
@@ -338,7 +550,7 @@ async def tool_list_files(args):
     return {"files":files,"count":len(files)}
 
 async def tool_read_file(args):
-    p = Path("demo_files")/Path(args.get("filename","")).name
+    p = BASE_DIR / "demo_files" / Path(args.get("filename","")).name
     if not p.exists(): raise ValueError(f"File '{args.get('filename')}' not found")
     return {"filename":args["filename"],"content":p.read_text(encoding="utf-8", errors="replace")[:4000],"size":p.stat().st_size}
 
@@ -351,7 +563,7 @@ async def tool_send_email(args):
             "receipt_id":f"msg_{uuid.uuid4().hex[:12]}","message":"Email dispatched (simulated)"}
 
 async def tool_delete_file(args):
-    p = Path("demo_files")/Path(args.get("filename","")).name
+    p = BASE_DIR / "demo_files" / Path(args.get("filename","")).name
     if not p.exists(): raise ValueError(f"File '{args.get('filename')}' not found")
     return {"status":"DELETED","filename":args.get("filename",""),"message":"File deleted (simulated — not physically removed)"}
 
@@ -359,12 +571,16 @@ async def tool_bulk_archive_emails(args, abort_event: asyncio.Event):
     ids = args.get("email_ids",[f"promo_{i:03d}" for i in range(1,16)])
     archived=[]; aborted_at=None
     for idx, eid in enumerate(ids):
-        if abort_event.is_set(): aborted_at=idx; break
-        # Poll every 50ms → <50ms abort latency
-        for _ in range(7):          # 7 × 50ms ≈ 350ms per email
-            if abort_event.is_set(): aborted_at=idx; break
-            await asyncio.sleep(0.05)
-        if aborted_at is not None: break
+        if abort_event.is_set():
+            aborted_at = idx
+            break
+        try:
+            # Event wake-up fires immediately (<50ms) when leash_release arrives
+            await asyncio.wait_for(abort_event.wait(), timeout=0.35)
+            aborted_at = idx
+            break
+        except asyncio.TimeoutError:
+            pass
         email = EMAILS_BY_ID.get(eid)
         if email: email["archived"]=True; archived.append(eid)
         await push("bulk_progress",{"current":idx+1,"total":len(ids),"last_archived":eid})
@@ -388,19 +604,22 @@ async def elevenlabs_tts(text: str) -> tuple[Optional[bytes], bool]:
     if cache.exists():
         log.info(f"TTS cache hit {h}"); return cache.read_bytes(), True
     try:
-        async with httpx.AsyncClient(timeout=15.0) as c:
-            r = await c.post(
-                f"https://api.elevenlabs.io/v1/text-to-speech/{ELEVENLABS_VOICE_ID}",
-                headers={"xi-api-key":ELEVENLABS_API_KEY,"Content-Type":"application/json","Accept":"audio/mpeg"},
-                json={"text":text,"model_id":"eleven_monolingual_v1",
-                      "voice_settings":{"stability":0.5,"similarity_boost":0.75}},
-            )
+        # A red-zone freeze must never hang offline; enforce a strict 2.5s cap.
+        async def _fetch():
+            async with httpx.AsyncClient(timeout=httpx.Timeout(2.5)) as c:
+                return await c.post(
+                    f"https://api.elevenlabs.io/v1/text-to-speech/{ELEVENLABS_VOICE_ID}",
+                    headers={"xi-api-key":ELEVENLABS_API_KEY,"Content-Type":"application/json","Accept":"audio/mpeg"},
+                    json={"text":text,"model_id":"eleven_monolingual_v1",
+                          "voice_settings":{"stability":0.5,"similarity_boost":0.75}},
+                )
+        r = await asyncio.wait_for(_fetch(), timeout=2.5)
         if r.status_code == 200:
             cache.write_bytes(r.content); log.info(f"TTS generated {h}")
             return r.content, True
         log.warning(f"ElevenLabs {r.status_code}: {r.text[:200]}")
     except Exception as e:
-        log.warning(f"ElevenLabs error: {e}")
+        log.warning(f"ElevenLabs fallback ({type(e).__name__}): {e}")
     return None, False
 
 # ─────────────────── App Lifespan ───────────────────
@@ -408,12 +627,20 @@ async def elevenlabs_tts(text: str) -> tuple[Optional[bytes], bool]:
 async def lifespan(app: FastAPI):
     _write_demo_files()
     init_db()
+    serial_task = asyncio.create_task(SERIAL_BRIDGE.run()) if SERIAL_BRIDGE.enabled else None
     log.info("🔒 IronClad ready → http://localhost:8000")
-    yield
+    try:
+        yield
+    finally:
+        await SERIAL_BRIDGE.close()
+        if serial_task:
+            serial_task.cancel()
+            try: await serial_task
+            except asyncio.CancelledError: pass
 
 app = FastAPI(title="IronClad", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
-app.mount("/static", StaticFiles(directory="static"), name="static")
+app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 
 # ─────────────────── Pydantic Models ───────────────────
 class MCPCallReq(BaseModel):
@@ -433,13 +660,22 @@ class AgentReq(BaseModel):
 
 # ─────────────────── Routes ───────────────────
 @app.get("/")
-async def index(): return FileResponse("static/index.html")
+async def index(): return FileResponse(BASE_DIR / "static" / "index.html")
+
+@app.get("/mcp/tools")
+async def mcp_tools():
+    """Small HTTP discovery endpoint for agent clients and judge demos."""
+    return {"tools": [
+        {"name": name, "blast_zone": classify(name), "input": "object"}
+        for name in sorted(TOOLS)
+    ], "call_endpoint": "/mcp/call"}
 
 @app.get("/api/session")
 async def get_session():
     ch = verify_chain()
     return {"taint_status":SESSION.taint_status,"taint_source":SESSION.taint_source,
             "vault_connected":SESSION.vault_connected,"leash_held":SESSION.leash_held,
+            "hardware_tier":SESSION.hardware_tier,"serial_connected":SESSION.serial_connected,
             "chain_valid":ch["valid"],"chain_message":ch["message"],
             "public_key_pem":ENCLAVE.public_key_pem}
 
@@ -458,8 +694,15 @@ async def reset_demo():
     conn=db(); conn.execute("DELETE FROM blackbox"); conn.commit()
     _seed(conn); conn.close()
     ch = verify_chain()
-    await push("demo_reset",{"message":"Full demo reset complete","chain_valid":ch["valid"]})
-    return {"status":"ok","message":"Demo fully reset — files restored, DB reseeded, session clean"}
+    await push("oled_update",{"line1":"IRONCLAD READY","line2":"ZERO TOUCH MODE","led":"green"})
+    await push("demo_reset",{
+        "message":"Full demo reset complete",
+        "chain_valid":ch["valid"],
+        "chain_message":ch["message"],
+        "hardware_tier":SESSION.hardware_tier,
+        "serial_connected":SESSION.serial_connected,
+    })
+    return {"status":"ok","message":"Demo fully reset — files restored, DB reseeded, session clean","chain_valid":ch["valid"]}
 
 # ─────────────────── MCP Proxy ───────────────────
 @app.post("/mcp/call")
@@ -501,6 +744,11 @@ async def mcp_call(req: MCPCallReq):
     # ── RED ───────────────────────────────────────────────────────
     if zone == "RED":
         if not SESSION.vault_connected:
+            await push("oled_update",{"line1":"VAULT ABSENT","line2":"FAIL-CLOSED LOCK","led":"red_strobe"})
+            await push("mcp_call_blocked",{
+                "request_id":rid,"tool":tool,"blast_zone":zone,
+                "message":"HARDWARE_VAULT_ABSENT — ZERO KEYS IN HOST RAM",
+            })
             raise HTTPException(403,"HARDWARE_VAULT_ABSENT — ZERO KEYS IN HOST RAM")
 
         if tool == "send_email":
@@ -528,7 +776,7 @@ async def mcp_call(req: MCPCallReq):
         nonce          = secrets.token_hex(16)
         challenge_data = f"{tool}|{json.dumps(args,separators=(',',':'))}|{nonce}"
         challenge_hash = hashlib.sha256(challenge_data.encode()).hexdigest()
-        SESSION.pending_call  = {"tool":tool,"args":args,"request_id":rid,"zone":"RED"}
+        SESSION.pending_call  = {"tool":tool,"args":args,"request_id":rid,"zone":"RED","oled1":oled1,"oled2":oled2}
         SESSION.pending_nonce = nonce
 
         await push("oled_update",{"line1":oled1,"line2":oled2,"led":"red_strobe"})
@@ -559,17 +807,31 @@ async def mcp_call(req: MCPCallReq):
 # ─────────────────── Hardware Endpoints ───────────────────
 @app.post("/api/hardware/fingerprint-scan")
 async def fingerprint_scan(req: FingerReq):
+    pending = SESSION.pending_call
     if req.finger_slot != 1:
         await push("biometric_rejected",{"finger_slot":req.finger_slot,"message":"BIOMETRIC REJECTED — UNAUTHORIZED FINGER"})
         await push("oled_update",{"line1":"BIOMETRIC","line2":"REJECTED","led":"red_strobe"})
-        return {"status":"REJECTED","message":"BIOMETRIC REJECTED — UNAUTHORIZED FINGER"}
+        return {
+            "status":"REJECTED",
+            "message":"BIOMETRIC REJECTED — UNAUTHORIZED FINGER",
+            "pending_red": bool(pending and pending.get("zone") == "RED"),
+            "pending_oled": {"line1": pending.get("oled1"), "line2": pending.get("oled2")} if pending else None,
+        }
 
-    pending = SESSION.pending_call
     if pending and pending["zone"] == "RED":
+        if not SESSION.vault_connected:
+            await push("oled_update",{"line1":"VAULT ABSENT","line2":"FAIL-CLOSED LOCK","led":"red_strobe"})
+            return {"status":"VAULT_ABSENT","message":"HARDWARE_VAULT_ABSENT — ZERO KEYS IN HOST RAM"}
+
         if not SESSION.leash_held:
-            await push("interlock_failed",{"message":"TWO-HAND INTERLOCK FAILED: Release then hold leash before scanning"})
+            await push("interlock_failed",{"message":"TWO-HAND INTERLOCK FAILED: Hold Dead-Man's Leash while scanning"})
             await push("oled_update",{"line1":"INTERLOCK","line2":"FAILED","led":"red_strobe"})
-            return {"status":"INTERLOCK_FAILED","message":"Must hold Dead-Man's Leash while scanning fingerprint"}
+            return {
+                "status":"INTERLOCK_FAILED",
+                "message":"Must hold Dead-Man's Leash while scanning fingerprint",
+                "pending_red": True,
+                "pending_oled": {"line1": pending.get("oled1"), "line2": pending.get("oled2")},
+            }
 
         tool=pending["tool"]; args=pending["args"]
         challenge_data=f"{tool}|{json.dumps(args,separators=(',',':'))}|{SESSION.pending_nonce}"
@@ -608,10 +870,25 @@ async def kill_switch():
 async def vault_toggle():
     SESSION.vault_connected = not SESSION.vault_connected
     state="CONNECTED" if SESSION.vault_connected else "DISCONNECTED"
-    await push("vault_toggle",{"vault_connected":SESSION.vault_connected,"message":f"USB Vault {state}"})
+    if not SESSION.vault_connected:
+        SESSION.pending_call = None
+        SESSION.pending_nonce = None
+        SESSION.leash_abort_event.set()
+        SESSION.hardware_tier = "TIER 3 — VAULT ABSENT (FAIL-CLOSED)"
+        tier_msg = "USB Vault unplugged — Tier 3 Fail-Closed Lock (ZERO KEYS IN HOST RAM)"
+    else:
+        SESSION.hardware_tier = (
+            "TIER 1 — ESP32 HARDWARE WALLET" if SESSION.serial_connected
+            else "TIER 2 — HOST PASSKEY / VIRTUAL TWIN"
+        )
+        tier_msg = f"USB Vault restored — {SESSION.hardware_tier}"
+    await push("vault_toggle",{"vault_connected":SESSION.vault_connected,"message":f"USB Vault {state}",
+                               "hardware_tier":SESSION.hardware_tier})
+    await push("hardware_status",{"connected":SESSION.serial_connected,"tier":SESSION.hardware_tier,
+                                  "message":tier_msg})
     await push("oled_update",{"line1":"USB VAULT","line2":state,
                                "led":"green" if SESSION.vault_connected else "red_strobe"})
-    return {"vault_connected":SESSION.vault_connected,"state":state}
+    return {"vault_connected":SESSION.vault_connected,"state":state,"hardware_tier":SESSION.hardware_tier}
 
 # ─────────────────── TTS Endpoint ───────────────────
 @app.post("/api/tts")
@@ -696,7 +973,8 @@ async def websocket_ep(ws: WebSocket):
         await ws.send_json({"type":"connected","payload":{
             "taint_status":SESSION.taint_status,"taint_source":SESSION.taint_source,
             "vault_connected":SESSION.vault_connected,"chain_valid":ch["valid"],
-            "chain_message":ch["message"]
+            "chain_message":ch["message"], "hardware_tier": SESSION.hardware_tier,
+            "serial_connected": SESSION.serial_connected,
         },"ts":time.time()})
 
         while True:
