@@ -1,0 +1,42 @@
+name: wHACKiest Personalized README Generator
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "README.md"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-readme:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 15
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Generate personalized README
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python scripts/readme_generator.py
+
+      - name: Commit updated README if changed
+        run: |
+          git config user.name "wHACKiest-readme-bot"
+          git config user.email "bot@whackiest.local"
+          if ! git diff --quiet README.md; then
+            git add README.md
+            git commit -m "scribble: update personalized README [skip ci]"
+            git push
+          else
+            echo "README.md is already up to date."
+          fi
