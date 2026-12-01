@@ -58,7 +58,7 @@ flowchart LR
 
 ## Protected MCP Tool Surface (15 Tools)
 
-Exposed via `ironclad_mcp.py` (`stdio` default, `--transport http` supported):
+Exposed via `ironclad_mcp.py` (`stdio` default, `--transport http` supported) to Claude Desktop, Cursor, VS Code, and MCP Inspector:
 - **Core & Inbox:** `ironclad_call`, `list_emails`, `read_email`, `create_draft`, `bulk_archive_emails`, `send_email`
 - **Sandboxed Demo & Workspace:** `list_files`, `read_file`, `delete_file`, `read_workspace_file`, `write_workspace_file`, `delete_workspace_file`
 - **Protected Windows Desktop (`Desktop/IronClad_Protected`):**
@@ -66,8 +66,9 @@ Exposed via `ironclad_mcp.py` (`stdio` default, `--transport http` supported):
   - `read_windows_file` (`GREEN` when `CLEAN`, `RED` when `TAINTED` or sensitive filename/traversal)
   - `write_or_delete_windows_file` (unconditionally `RED` — requires Two-Hand Interlock before disk modification)
 
-### Taint Recovery Endpoint
-- `POST /api/session/clear-taint` (also exposed via the **Clear Taint** button next to `SESSION: TAINTED` in the dashboard header): restores `SESSION: CLEAN` without wiping the Black Box, appends a signed `TAINT_CLEARED` entry to the hash chain, and broadcasts `taint_update` over `/ws`.
+### Taint Recovery & Audit Export
+- `POST /api/session/clear-taint` (and the **Clear Taint** button next to `SESSION: TAINTED` in the dashboard header): restores `SESSION: CLEAN` without wiping the Black Box, appends a signed `TAINT_CLEARED` entry to the hash chain, and broadcasts `taint_update` over `/ws`.
+- **Export Audit JSON:** One-click client-side download (`ironclad_audit_report.json`) in the Black Box header capturing current audit entries, session taint state, and active hardware tier.
 
 ---
 
@@ -86,6 +87,10 @@ python ironclad_mcp.py
 # Or HTTP mode for tunnels:
 python ironclad_mcp.py --transport http --port 8001
 
+# Configure Claude Desktop / MCP clients automatically:
+python scripts/install_client.py --dry-run
+python scripts/install_client.py --apply
+
 # 3. Run Automated Security Invariant Tests
 pytest -v
 
@@ -94,3 +99,15 @@ python verify_audit_chain.py
 # Custom DB path:
 python verify_audit_chain.py --db ./ironclad_blackbox.db
 ```
+
+---
+
+## Recent wHACKiest Engineering Activity
+- `de93977` whack: add native protected windows desktop folder tools
+- `4930441` scribble: update personalized README [skip ci]
+- `580c172` Merge branch 'main' of https://github.com/ishitaA0704/IronClad
+- `b399b35` unbreak: untrack runtime sqlite audit database
+- `460c040` scribble: update personalized README [skip ci]
+- `e92c922` Merge pull request #7 from ishitaA0704/feature/Sandeep
+- `1352bbf` Integrating hardware with software
+- `f974ad6` scribble: update personalized README [skip ci]
