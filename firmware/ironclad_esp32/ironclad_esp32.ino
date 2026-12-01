@@ -369,11 +369,19 @@ static String extractJsonString(const String& json, const char* key) {
   return "";
 }
 
+static void ensureR307Ready() {
+  if (r307Ready) return;
+  Serial1.end();
+  Serial1.begin(R307_BAUD, SERIAL_8N1, R307_RX_PIN, R307_TX_PIN);
+  r307Ready = finger.verifyPassword();
+}
+
 static void handleIncomingLine(String line) {
   line.trim();
   if (line.length() == 0) return;
 
   if (line == "PING") {
+    ensureR307Ready();
     sendHello();
     return;
   }
@@ -382,6 +390,7 @@ static void handleIncomingLine(String line) {
   String msgCmd  = extractJsonString(line, "cmd");
 
   if (msgType == "PING" || msgCmd == "get_status" || msgCmd == "ping") {
+    ensureR307Ready();
     sendHello();
   } else if (msgType == "MODE") {
     tactileMode = (line.indexOf("false") < 0); // ESP32-C6 always uses tactile pin
@@ -396,6 +405,31 @@ static void handleIncomingLine(String line) {
     if (reqHashHex.length() == 64 || reqId.length() > 0) {
       signPending = true;
       tabShowChallenge(reqAction, reqTarget);
+    }
+  } else if (msgCmd == "oled_update") {
+    // Sync ESP32-C6 state & Lenovo Tab when dashboard triggers Reset Demo / Kill Switch / Vault Toggle
+    String line1 = extractJsonString(line, "line1");
+    String line2 = extractJsonString(line, "line2");
+    if (line1 == "IRONCLAD READY") {
+      if (signPending) {
+        clearPendingChallenge();
+        tabShowReady();
+      }
+    } else if (line1 == "KILL SWITCH" || line1 == "VAULT ABSENT" || line1 == "USB VAULT") {
+      clearPendingChallenge();
+      String statusMsg = line1;
+      if (line2.length() > 0) {
+        statusMsg += " - ";
+        statusMsg += line2;
+      }
+      tabShowStatus(statusMsg.c_str());
+    } else if (line1 == "BULK ARCHIVE") {
+      tabBeginTx();
+      Serial1.println();
+      Serial1.println(F(">> YELLOW: BULK ARCHIVE <<"));
+      if (line2.length() > 0) Serial1.println(line2);
+      Serial1.println(F("HOLD LEASH TO CONTINUE"));
+      tabEndTx();
     }
   }
 }
@@ -419,12 +453,8 @@ static void pollSerialCommands() {
 // Non-blocking R307 check; differentiates NOFINGER vs MATCH vs REJECTED
 static FingerCheckResult checkFingerprint(uint16_t* outSlot) {
   *outSlot = 99;
-  if (!r307Ready) {
-    Serial1.end();
-    Serial1.begin(R307_BAUD, SERIAL_8N1, R307_RX_PIN, R307_TX_PIN);
-    r307Ready = finger.verifyPassword();
-    if (!r307Ready) return FINGER_NONE;
-  }
+  ensureR307Ready();
+  if (!r307Ready) return FINGER_NONE;
 
   uint8_t p = finger.getImage();
   if (p != FINGERPRINT_OK) return FINGER_NONE;
@@ -491,7 +521,7 @@ void loop() {
     sendLeashTelemetry(leashHeld);
   }
 
-  // 3. Immediate Kill-Switch check (BOOT GPIO 9 or Tactile GPIO 3)
+  // 3. Immediate Kill-Switch check (BOOT GPIO 9 or Tactile GPIO 3) — works in BOTH Red & Yellow zones
   bool killPressed = isKillPressed();
   if (!killPressed) {
     killLatched = false;
@@ -499,8 +529,8 @@ void loop() {
     killLatched = true;
     lastKillMs  = now;
 
+    sendSignAborted();
     if (signPending) {
-      sendSignAborted();
       clearPendingChallenge();
       tabShowStatus("!! ABORTED BY KILL-SWITCH !!");
     }
@@ -518,6 +548,9 @@ void loop() {
       if (isLeashHeld() && !isKillPressed()) {
         char sigHex[MBEDTLS_ECDSA_MAX_LEN * 2 + 1];
         if (signChallenge(sigHex, sizeof(sigHex))) {
+          // Push a fresh LEASH held=true immediately before APPROVED so app.py never races
+          sendLeashTelemetry(true);
+          lastLeashMs = millis();
           sendSignApproved(sigHex, slot);
           tabShowStatus("++ APPROVED & SIGNED ++");
         } else {
