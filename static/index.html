@@ -167,6 +167,11 @@
       <div class="led led-green" id="taint-led"></div>
       <span id="taint-label">SESSION: CLEAN</span>
     </div>
+    <button id="btn-clear-taint" onclick="clearTaint()"
+            class="hidden px-2.5 py-1 rounded-full text-[11px] font-semibold border border-[#FECACA] bg-white text-[#DC2626] hover:bg-[#FEF2F2] transition-colors"
+            title="Clear session taint and record TAINT_CLEARED in Black Box">
+      Clear Taint
+    </button>
 
     <div id="chain-badge" class="flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold tracking-wide border"
          style="background:#ECFDF5;border-color:#BBF7D0;color:#15803D;">
@@ -715,7 +720,14 @@ function onConnected(payload) {
 
 function onTaintUpdate(payload) {
   updateTaintUI(payload.taint_status, payload.taint_source);
-  addMCPLog({ type: 'taint', text: `⚠ ${payload.message}`, zone: 'RED', ts: new Date().toISOString() });
+  const isClean = payload.taint_status === 'CLEAN';
+  addMCPLog({
+    type: 'taint',
+    text: `${isClean ? '✓' : '⚠'} ${payload.message}`,
+    zone: isClean ? 'GREEN' : 'RED',
+    ts: new Date().toISOString(),
+  });
+  if (payload.blackbox) refreshBlackbox();
 }
 
 function onOledUpdate(payload) {
@@ -952,6 +964,7 @@ function updateTaintUI(status, source) {
   const pill = document.getElementById('taint-pill');
   const led  = document.getElementById('taint-led');
   const lbl  = document.getElementById('taint-label');
+  const clearBtn = document.getElementById('btn-clear-taint');
   const srcPill = document.getElementById('taint-source-pill');
   const srcTxt  = document.getElementById('taint-source-text');
 
@@ -960,6 +973,7 @@ function updateTaintUI(status, source) {
     pill.classList.add('tainted-pill');
     led.className = 'led led-red-strobe';
     lbl.textContent = 'SESSION: TAINTED';
+    if (clearBtn) clearBtn.classList.remove('hidden');
     if (source) {
       srcPill.classList.remove('hidden');
       srcTxt.textContent = source;
@@ -969,8 +983,18 @@ function updateTaintUI(status, source) {
     pill.classList.remove('tainted-pill');
     led.className = 'led led-green';
     lbl.textContent = 'SESSION: CLEAN';
+    if (clearBtn) clearBtn.classList.add('hidden');
     srcPill.classList.add('hidden');
   }
+}
+
+async function clearTaint() {
+  try {
+    const r = await fetch('/api/session/clear-taint', { method: 'POST' });
+    if (r.ok) {
+      await refreshBlackbox();
+    }
+  } catch {}
 }
 
 function updateChainUI(valid, message) {

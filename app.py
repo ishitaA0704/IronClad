@@ -979,6 +979,32 @@ async def reset_session():
                                 "serial_connected":SESSION.serial_connected})
     return {"status":"ok"}
 
+@app.post("/api/session/clear-taint")
+async def clear_session_taint():
+    """Reset SESSION taint back to CLEAN without wiping audit history, logging TAINT_CLEARED."""
+    prev_status = SESSION.taint_status
+    prev_source = SESSION.taint_source
+    SESSION.taint_status = "CLEAN"
+    SESSION.taint_source = None
+    entry = append_blackbox(
+        "TAINT_CLEARED",
+        {"previous_status": prev_status, "previous_source": prev_source},
+        "GREEN",
+        "CLEAN",
+    )
+    await push("taint_update", {
+        "taint_status": "CLEAN",
+        "taint_source": None,
+        "message": "Session taint cleared — reset to CLEAN",
+        "blackbox": entry,
+    })
+    return {
+        "status": "ok",
+        "taint_status": SESSION.taint_status,
+        "taint_source": SESSION.taint_source,
+        "blackbox": entry,
+    }
+
 @app.post("/api/reset-demo")
 async def reset_demo():
     """Full reset: recreate demo + workspace files, wipe+reseed DB, clear session & emails."""
