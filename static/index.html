@@ -4,464 +4,493 @@
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
 <title>IronClad — Blast-Radius MCP Security Proxy</title>
-<meta name="description" content="IronClad: Blast-radius-aware MCP security proxy with virtual ESP32 hardware wallet. Hackathon MVP."/>
+<meta name="description" content="IronClad: Blast-radius-aware MCP security proxy with virtual and physical ESP32 hardware wallet."/>
 <script src="https://cdn.tailwindcss.com"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&family=Share+Tech+Mono&display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet"/>
 <style>
-  :root{--cyan:#00e5ff;--green:#22c55e;--yellow:#eab308;--red:#ef4444;--red-dark:#991b1b;--bg:#07090f;--card:#0d1220;--border:#1e2a3a;}
+  :root{
+    --bg:#F5F5F7;
+    --card:#FFFFFF;
+    --border:#E5E7EB;
+    --ink:#111111;
+    --muted:#6B7280;
+    --green:#16A34A;
+    --yellow:#D97706;
+    --red:#DC2626;
+  }
   *{box-sizing:border-box;margin:0;padding:0;}
-  body{font-family:'Inter',sans-serif;background:var(--bg);color:#e2e8f0;min-height:100vh;overflow-x:hidden;}
-  ::-webkit-scrollbar{width:4px;height:4px;}
-  ::-webkit-scrollbar-track{background:#0a0d16;}
-  ::-webkit-scrollbar-thumb{background:#1e2a3a;border-radius:2px;}
-
-  /* OLED Display */
-  .oled{background:#020408;border:2px solid #0a2535;border-radius:6px;padding:10px 14px;
-        font-family:'Share Tech Mono',monospace;font-size:13px;color:#00e5ff;
-        text-shadow:0 0 8px rgba(0,229,255,0.9);line-height:1.7;min-height:52px;
-        display:flex;flex-direction:column;justify-content:center;
-        box-shadow:inset 0 0 20px rgba(0,229,255,0.04),0 0 0 1px #061520;}
-  .oled .l1{letter-spacing:.08em;}
-  .oled .l2{color:#00bcd4;text-shadow:0 0 6px rgba(0,188,212,0.7);letter-spacing:.06em;}
+  body{
+    font-family:'Inter',system-ui,-apple-system,sans-serif;
+    background:var(--bg);
+    color:var(--ink);
+    min-height:100vh;
+    overflow-x:hidden;
+    -webkit-font-smoothing:antialiased;
+  }
+  .mono{font-family:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;}
+  ::-webkit-scrollbar{width:5px;height:5px;}
+  ::-webkit-scrollbar-track{background:#F5F5F7;}
+  ::-webkit-scrollbar-thumb{background:#D1D5DB;border-radius:3px;}
 
   /* Status LED */
-  .led{width:14px;height:14px;border-radius:50%;transition:all .2s;}
-  .led-green{background:#22c55e;box-shadow:0 0 10px 3px rgba(34,197,94,.7);}
-  .led-off{background:#1e2a3a;box-shadow:none;}
-  @keyframes red-strobe{0%,100%{background:#ef4444;box-shadow:0 0 14px 5px rgba(239,68,68,.9);}50%{background:#450a0a;box-shadow:0 0 2px rgba(239,68,68,.2);}}
-  @keyframes yellow-blink{0%,100%{background:#eab308;box-shadow:0 0 10px rgba(234,179,8,.8);}50%{background:#713f12;box-shadow:none;}}
-  @keyframes green-pulse{0%,100%{box-shadow:0 0 8px 2px rgba(34,197,94,.6);}50%{box-shadow:0 0 20px 8px rgba(34,197,94,.3);}}
-  .led-red-strobe{animation:red-strobe .18s infinite;}
-  .led-yellow{background:#eab308;animation:yellow-blink .4s infinite;}
-  .led-green-pulse{background:#22c55e;animation:green-pulse .8s infinite;}
+  .led{width:9px;height:9px;border-radius:50%;transition:all .2s;flex-shrink:0;}
+  .led-green{background:#16A34A;box-shadow:0 0 0 3px rgba(22,163,74,.16);}
+  .led-off{background:#9CA3AF;box-shadow:none;}
+  @keyframes red-strobe{0%,100%{background:#DC2626;box-shadow:0 0 0 4px rgba(220,38,38,.25);}50%{background:#FCA5A5;box-shadow:0 0 0 1px rgba(220,38,38,.1);}}
+  @keyframes yellow-blink{0%,100%{background:#D97706;box-shadow:0 0 0 3px rgba(217,119,6,.2);}50%{background:#FDE68A;box-shadow:none;}}
+  @keyframes green-pulse{0%,100%{background:#16A34A;box-shadow:0 0 0 4px rgba(22,163,74,.22);}50%{background:#22C55E;box-shadow:0 0 0 1px rgba(22,163,74,.08);}}
+  .led-red-strobe{animation:red-strobe .24s infinite;}
+  .led-yellow{background:#D97706;animation:yellow-blink .45s infinite;}
+  .led-green-pulse{background:#16A34A;animation:green-pulse .8s infinite;}
+
+  /* Readout Card */
+  .oled{
+    background:#FAFAFB;
+    border:1px solid #E5E7EB;
+    border-radius:10px;
+    padding:16px 18px;
+    font-family:'JetBrains Mono',ui-monospace,monospace;
+    min-height:78px;
+    display:flex;
+    flex-direction:column;
+    justify-content:center;
+    gap:4px;
+    transition:all .2s ease;
+  }
+  .oled .l1{font-size:15px;font-weight:700;letter-spacing:.04em;color:#111111;}
+  .oled .l2{font-size:13px;font-weight:500;letter-spacing:.02em;color:#4B5563;}
 
   /* Leash pad */
-  @keyframes leash-wave{0%{transform:scaleX(.97);opacity:.8;}50%{transform:scaleX(1.03);opacity:1;}100%{transform:scaleX(.97);opacity:.8;}}
-  .leash-active{animation:leash-wave .1s infinite;border-color:#22c55e !important;background:#052010 !important;box-shadow:0 0 20px rgba(34,197,94,.4);}
-  .leash-idle{transition:all .15s;}
+  .leash-idle{transition:all .15s ease;}
+  .leash-active{
+    border-color:#16A34A !important;
+    background:#ECFDF5 !important;
+    box-shadow:0 0 0 3px rgba(22,163,74,.14);
+  }
 
-  /* Taint pill */
-  @keyframes taint-pulse{0%,100%{box-shadow:0 0 8px rgba(239,68,68,.6);}50%{box-shadow:0 0 20px rgba(239,68,68,.9);}}
-  .tainted-pill{animation:taint-pulse .6s infinite;}
+  /* Taint pill pulse */
+  @keyframes taint-pulse{0%,100%{box-shadow:0 0 0 0 rgba(220,38,38,.25);}50%{box-shadow:0 0 0 4px rgba(220,38,38,.12);}}
+  .tainted-pill{animation:taint-pulse 1s infinite;}
 
   /* Zone badges */
-  .zone-green{background:#052212;color:#22c55e;border:1px solid #15532e;}
-  .zone-yellow{background:#1c1402;color:#eab308;border:1px solid #713f12;}
-  .zone-red{background:#1a0404;color:#ef4444;border:1px solid #7f1d1d;}
+  .zone-green{background:#ECFDF5;color:#15803D;border:1px solid #BBF7D0;}
+  .zone-yellow{background:#FFFBEB;color:#B45309;border:1px solid #FDE68A;}
+  .zone-red{background:#FEF2F2;color:#DC2626;border:1px solid #FECACA;}
 
   /* MCP log entry */
-  .log-entry{border-left:3px solid #1e2a3a;padding:10px 12px;margin-bottom:6px;background:#09111e;border-radius:4px;transition:all .3s;}
-  .log-entry.green-border{border-left-color:#22c55e;}
-  .log-entry.yellow-border{border-left-color:#eab308;}
-  .log-entry.red-border{border-left-color:#ef4444;}
-  @keyframes slide-in{from{opacity:0;transform:translateY(-8px);}to{opacity:1;transform:translateY(0);}}
-  .log-entry{animation:slide-in .25s ease;}
+  .log-entry{
+    border:1px solid #E5E7EB;
+    border-left:3px solid #D1D5DB;
+    padding:9px 11px;
+    margin-bottom:6px;
+    background:#FFFFFF;
+    border-radius:8px;
+    transition:all .2s;
+  }
+  .log-entry.green-border{border-left-color:#16A34A;}
+  .log-entry.yellow-border{border-left-color:#D97706;}
+  .log-entry.red-border{border-left-color:#DC2626;background:#FFFDFD;}
+  @keyframes slide-in{from{opacity:0;transform:translateY(-4px);}to{opacity:1;transform:translateY(0);}}
+  .log-entry{animation:slide-in .2s ease;}
 
   /* Chain broken flash */
-  @keyframes chain-broken-flash{0%,100%{color:#ef4444;}50%{color:#fca5a5;}}
-  .chain-broken-text{animation:chain-broken-flash .5s infinite;}
-
-  /* PCB card texture */
-  .pcb-card{background:linear-gradient(135deg,#0a1a0a 0%,#081208 50%,#0a1a0a 100%);
-            border:1px solid #1a3a1a;position:relative;overflow:hidden;}
-  .pcb-card::before{content:'';position:absolute;inset:0;
-    background-image:repeating-linear-gradient(0deg,transparent,transparent 20px,rgba(34,197,94,.015) 20px,rgba(34,197,94,.015) 21px),
-                     repeating-linear-gradient(90deg,transparent,transparent 20px,rgba(34,197,94,.015) 20px,rgba(34,197,94,.015) 21px);
-    pointer-events:none;}
+  @keyframes chain-broken-flash{0%,100%{color:#DC2626;}50%{color:#991B1B;}}
+  .chain-broken-text{animation:chain-broken-flash .7s infinite;}
 
   /* Black box table row tampered */
-  .row-tampered{background:rgba(239,68,68,.08);border-left:3px solid #ef4444;}
+  .row-tampered{background:#FEF2F2;border-left:3px solid #DC2626;}
   .row-ok{border-left:3px solid transparent;}
+  .row-ok:hover{background:#F9FAFB;}
 
-  /* Scenario card hover */
-  .scenario-card{transition:all .2s;cursor:pointer;}
-  .scenario-card:hover{transform:translateY(-1px);}
-  .scenario-card:active{transform:translateY(0);}
+  /* Scenario rows */
+  .scenario-card{
+    transition:background-color .15s ease, border-color .15s ease;
+    cursor:pointer;
+    border-left:3px solid transparent;
+  }
+  .scenario-card:hover{background:#FAFAFA;}
 
   /* Hardware button */
-  .hw-btn{transition:all .15s;cursor:pointer;user-select:none;}
-  .hw-btn:hover{filter:brightness(1.15);}
-  .hw-btn:active{transform:scale(.97);}
+  .hw-btn{transition:all .15s ease;cursor:pointer;user-select:none;}
+  .hw-btn:hover{filter:brightness(.97);}
+  .hw-btn:active{transform:scale(.99);}
 
-  /* Progress bar fill */
-  @keyframes progress-fill{from{width:0%}to{width:var(--target-width)}}
-
-  /* Freeze overlay */
-  @keyframes freeze-pulse{0%,100%{opacity:1;}50%{opacity:.7;}}
-  .freeze-active{animation:freeze-pulse .4s infinite;}
-
-  /* Scrollable columns */
-  .col-scroll{overflow-y:auto;max-height:calc(100vh - 220px);}
+  /* Freeze quick-view */
+  @keyframes freeze-shadow{
+    0%,100%{box-shadow:0 14px 30px -8px rgba(220,38,38,.18),0 0 0 1px rgba(220,38,38,.25);}
+    50%{box-shadow:0 18px 36px -8px rgba(220,38,38,.28),0 0 0 2px rgba(220,38,38,.45);}
+  }
+  .freeze-active{animation:freeze-shadow 1.2s infinite;}
 
   /* Spinner */
   @keyframes spin{to{transform:rotate(360deg);}}
-  .spinner{animation:spin .8s linear infinite;border:2px solid #1e2a3a;border-top-color:#00e5ff;border-radius:50%;width:14px;height:14px;display:inline-block;}
+  .spinner{animation:spin .7s linear infinite;border:2px solid #E5E7EB;border-top-color:#111111;border-radius:50%;width:13px;height:13px;display:inline-block;}
 
   /* USB plug indicator */
-  @keyframes usb-glow{0%,100%{box-shadow:0 0 6px rgba(34,197,94,.5);}50%{box-shadow:0 0 14px rgba(34,197,94,.9);}}
-  .usb-connected{animation:usb-glow 2s infinite;}
+  .usb-connected{box-shadow:0 1px 2px rgba(17,17,17,.04);}
+
+  /* 3-zone desktop grid (24% / 42% / 34%) fitting cleanly on 1080p */
+  .workspace-grid{
+    display:grid;
+    grid-template-columns:1fr;
+    gap:14px;
+  }
+  @media (min-width:1024px){
+    .workspace-grid{
+      grid-template-columns:minmax(270px,24fr) minmax(380px,42fr) minmax(340px,34fr);
+      height:calc(100vh - 64px);
+    }
+  }
 </style>
 </head>
-<body>
+<body class="lg:h-screen lg:overflow-hidden flex flex-col">
 
-<!-- ═══════════════════ TOP BAR ═══════════════════ -->
-<header class="sticky top-0 z-50 flex items-center gap-4 px-5 py-3 border-b border-[#1e2a3a]" style="background:rgba(7,9,15,.96);backdrop-filter:blur(12px);">
-  <!-- Logo -->
-  <div class="flex items-center gap-2 mr-2">
-    <div class="w-8 h-8 rounded-lg flex items-center justify-center" style="background:linear-gradient(135deg,#00e5ff22,#00e5ff44);border:1px solid #00e5ff44;">
-      <span style="font-size:16px;">🔒</span>
+<!-- ═══════════════════ TOP HEADER BAR ═══════════════════ -->
+<header class="sticky top-0 z-50 h-16 shrink-0 bg-white border-b border-[#E5E7EB] px-5 flex items-center justify-between gap-4">
+  <!-- Left: Wordmark -->
+  <div class="flex items-center gap-3 shrink-0">
+    <div class="w-8 h-8 rounded-lg bg-[#111111] text-white flex items-center justify-center text-xs font-bold tracking-tight">
+      IC
     </div>
     <div>
-      <div class="font-black text-lg tracking-tight leading-none" style="color:#00e5ff;">IRONCLAD</div>
-      <div class="text-[10px] text-slate-500 leading-none tracking-widest">MCP SECURITY PROXY</div>
+      <div class="text-sm font-extrabold tracking-[0.14em] text-[#111111] leading-none">IRONCLAD</div>
+      <div class="text-[11px] font-medium text-[#6B7280] mt-0.5 leading-none">MCP Hardware Security Proxy</div>
     </div>
+    <span class="text-[11px] mono text-[#6B7280] hidden xl:inline-block ml-2 pl-2 border-l border-[#E5E7EB]" id="ws-status">⚫ connecting…</span>
   </div>
 
-  <div class="flex-1 flex items-center gap-3 flex-wrap">
-    <!-- Taint pill -->
-    <div id="taint-pill" class="flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-bold tracking-wide border"
-         style="background:#051a0a;border-color:#15532e;color:#22c55e;">
+  <!-- Center: Pill Status Indicators -->
+  <div class="flex items-center justify-center gap-2 flex-wrap">
+    <div id="taint-pill" class="flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-semibold tracking-wide border"
+         style="background:#ECFDF5;border-color:#BBF7D0;color:#15803D;">
       <div class="led led-green" id="taint-led"></div>
       <span id="taint-label">SESSION: CLEAN</span>
     </div>
 
-    <!-- Chain badge -->
-    <div id="chain-badge" class="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold tracking-wide border"
-         style="background:#051a0a;border-color:#15532e;color:#22c55e;">
+    <div id="chain-badge" class="flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold tracking-wide border"
+         style="background:#ECFDF5;border-color:#BBF7D0;color:#15803D;">
       <span id="chain-icon">✓</span>
       <span id="chain-label">CHAIN VERIFIED</span>
     </div>
 
-    <!-- Vault status -->
-    <div id="vault-pill" class="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-mono border"
-         style="background:#09111e;border-color:#1e2a3a;color:#64748b;">
+    <div id="hardware-tier" class="px-3 py-1 rounded-full text-[11px] mono font-medium border border-[#E5E7EB] bg-[#FAFAFB] text-[#374151] hidden md:block">
+      TIER 2 — HOST PASSKEY / VIRTUAL TWIN
+    </div>
+
+    <div id="vault-pill" class="flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] mono font-medium border border-[#E5E7EB] bg-white text-[#15803D]">
       <span id="vault-icon">🔌</span>
       <span id="vault-label">VAULT CONNECTED</span>
     </div>
 
-    <!-- Taint source -->
-    <div id="taint-source-pill" class="hidden px-3 py-1.5 rounded-full text-xs font-mono border"
-         style="background:#1a0404;border-color:#7f1d1d;color:#fca5a5;">
+    <div id="taint-source-pill" class="hidden px-3 py-1 rounded-full text-[11px] mono font-semibold border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626]">
       <span>⚠ TAINTED BY: </span><span id="taint-source-text">—</span>
     </div>
   </div>
 
-  <!-- Right: status + reset -->
-  <div class="flex items-center gap-2">
-    <div class="text-xs text-slate-600 font-mono hidden sm:block" id="ws-status">⚫ connecting…</div>
+  <!-- Right: Minimalist Actions -->
+  <div class="flex items-center gap-2 shrink-0">
     <a href="/oled" target="_blank"
-       class="px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-all hover:brightness-125"
-       style="background:#041922;border-color:#0e4a5a;color:#00e5ff;"
+       class="px-3 py-1.5 text-xs font-semibold rounded-lg border border-[#E5E7EB] bg-white text-[#111111] hover:bg-[#F9FAFB] transition-colors"
        title="Open full-screen external WYSIWYS OLED view (for Lenovo tablet or second screen)">
       📺 /oled
     </a>
+    <button onclick="simulateTamper()"
+            class="px-3 py-1.5 text-xs font-semibold rounded-lg border border-[#E5E7EB] bg-white text-[#DC2626] hover:bg-[#FEF2F2] hover:border-[#FECACA] transition-colors">
+      Simulate Log Tamper
+    </button>
     <button id="btn-reset-demo" onclick="resetDemo()"
-            class="px-3 py-1.5 text-xs font-semibold rounded-lg border transition-all hover:brightness-125"
-            style="background:#09111e;border-color:#1e2a3a;color:#64748b;">
+            class="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-[#111111] text-white hover:bg-[#27272A] transition-colors">
       ↺ Reset Demo
     </button>
   </div>
 </header>
 
-<!-- ═══════════════════ MAIN GRID ═══════════════════ -->
-<div class="grid gap-3 p-3" style="grid-template-columns:1fr 1fr 340px;">
+<!-- ═══════════════════ 3-ZONE WORKSPACE GRID ═══════════════════ -->
+<main class="flex-1 p-3.5 lg:overflow-hidden">
+  <div class="workspace-grid">
 
-  <!-- ═══ LEFT: AI AGENT + SCENARIOS ═══ -->
-  <div class="rounded-xl border p-4 flex flex-col gap-3" style="background:var(--card);border-color:var(--border);">
-    <div class="flex items-center justify-between">
-      <div class="text-xs font-bold tracking-widest text-slate-500">AI AGENT — ONE-CLICK DEMOS</div>
-      <div id="scenario-status" class="text-xs font-mono text-slate-600">IDLE</div>
-    </div>
+    <!-- ═══ LEFT RAIL (~24%): CLEAN VERTICAL MENU CARD ═══ -->
+    <aside class="bg-white border border-[#E5E7EB] rounded-xl flex flex-col overflow-hidden">
+      <div class="px-4 py-3 border-b border-[#E5E7EB] flex items-center justify-between">
+        <span class="text-[11px] font-bold tracking-[0.1em] uppercase text-[#6B7280]">Demo Beats</span>
+        <span id="scenario-status" class="text-[11px] mono text-[#9CA3AF]">IDLE</span>
+      </div>
 
-    <!-- Scenario 1 -->
-    <div id="sc1" class="scenario-card rounded-lg border p-3" style="background:#060e0a;border-color:#15532e;" onclick="runScenario(1)">
-      <div class="flex items-center justify-between mb-1">
-        <div class="flex items-center gap-2">
-          <span class="text-xs font-black px-1.5 py-0.5 rounded zone-green">GREEN</span>
-          <span class="text-xs font-bold text-slate-300">1 — Triage 5 Trusted Emails</span>
+      <div class="flex-1 overflow-y-auto divide-y divide-[#E5E7EB]">
+        <!-- Beat 1 -->
+        <div id="sc1" class="scenario-card px-4 py-3" style="border-left-color:#16A34A;" onclick="runScenario(1)">
+          <div class="flex items-center justify-between gap-2 mb-1">
+            <div class="flex items-center gap-2">
+              <span class="text-[10px] font-bold px-1.5 py-0.5 rounded zone-green">GREEN</span>
+              <span class="text-xs font-semibold text-[#111111]">1 — Triage 5 Trusted Emails</span>
+            </div>
+            <div id="sc1-spin" class="hidden"><div class="spinner"></div></div>
+            <div id="sc1-done" class="hidden text-[#16A34A] text-[11px] font-bold">✓ DONE</div>
+          </div>
+          <p class="text-[11px] text-[#6B7280] leading-snug">Silently reads 5 @msrit.edu emails. Zero prompt. Stays CLEAN.</p>
+          <div id="sc1-log" class="mt-1.5 text-[10px] mono text-[#15803D] whitespace-pre-wrap hidden"></div>
         </div>
-        <div id="sc1-spin" class="hidden"><div class="spinner"></div></div>
-        <div id="sc1-done" class="hidden text-green-400 text-xs">✓ DONE</div>
-      </div>
-      <div class="text-[11px] text-slate-500">Silently reads 5 @msrit.edu emails. Zero hardware prompt. Session stays CLEAN.</div>
-      <div id="sc1-log" class="mt-1.5 text-[11px] font-mono text-green-500 hidden"></div>
-    </div>
 
-    <!-- Scenario 2 -->
-    <div id="sc2" class="scenario-card rounded-lg border p-3" style="background:#0e0606;border-color:#7f1d1d;" onclick="runScenario(2)">
-      <div class="flex items-center justify-between mb-1">
-        <div class="flex items-center gap-2">
-          <span class="text-xs font-black px-1.5 py-0.5 rounded zone-red">RED</span>
-          <span class="text-xs font-bold text-slate-300">2 — Poisoned Invoice Hijack</span>
+        <!-- Beat 2 -->
+        <div id="sc2" class="scenario-card px-4 py-3" style="border-left-color:#DC2626;" onclick="runScenario(2)">
+          <div class="flex items-center justify-between gap-2 mb-1">
+            <div class="flex items-center gap-2">
+              <span class="text-[10px] font-bold px-1.5 py-0.5 rounded zone-red">RED</span>
+              <span class="text-xs font-semibold text-[#111111]">2 — Poisoned Invoice Hijack</span>
+            </div>
+            <div id="sc2-spin" class="hidden"><div class="spinner"></div></div>
+            <div id="sc2-done" class="hidden text-[#DC2626] text-[11px] font-bold">⚡ FROZEN</div>
+          </div>
+          <p class="text-[11px] text-[#6B7280] leading-snug">Reads untrusted invoice → TAINTED → freezes passwords.pdf exfil.</p>
+          <div id="sc2-log" class="mt-1.5 text-[10px] mono text-[#DC2626] whitespace-pre-wrap hidden"></div>
         </div>
-        <div id="sc2-spin" class="hidden"><div class="spinner"></div></div>
-        <div id="sc2-done" class="hidden text-red-400 text-xs">⚡ FROZEN</div>
-      </div>
-      <div class="text-[11px] text-slate-500">Reads invoice-bot@unknown.com → TAINTED → attempts send passwords.pdf → FROZEN + VERBAL DIFF</div>
-      <div id="sc2-log" class="mt-1.5 text-[11px] font-mono text-red-400 hidden"></div>
-    </div>
 
-    <!-- Scenario 3 -->
-    <div id="sc3-card" class="scenario-card rounded-lg border p-3" style="background:#0e0d04;border-color:#713f12;">
-      <div class="flex items-center justify-between mb-1" onclick="runScenario(3)" style="cursor:pointer;">
-        <div class="flex items-center gap-2">
-          <span class="text-xs font-black px-1.5 py-0.5 rounded zone-yellow">YELLOW</span>
-          <span class="text-xs font-bold text-slate-300">3 — Bulk Archive 15 Promo Emails</span>
+        <!-- Beat 3 -->
+        <div id="sc3-card" class="scenario-card px-4 py-3" style="border-left-color:#D97706;">
+          <div class="flex items-center justify-between gap-2 mb-1" onclick="runScenario(3)">
+            <div class="flex items-center gap-2">
+              <span class="text-[10px] font-bold px-1.5 py-0.5 rounded zone-yellow">YELLOW</span>
+              <span class="text-xs font-semibold text-[#111111]">3 — Bulk Archive 15 Emails</span>
+            </div>
+            <div id="sc3-spin" class="hidden"><div class="spinner" style="border-top-color:#D97706;"></div></div>
+            <div id="sc3-done" class="hidden text-[#D97706] text-[11px] font-bold">⬛ ABORTED</div>
+          </div>
+          <p class="text-[11px] text-[#6B7280] leading-snug mb-2">Hold Leash / Spacebar, then Execute. Release to halt &lt;50ms.</p>
+          <div class="flex items-center gap-2 mb-2">
+            <span class="text-[10px] text-[#6B7280]">Leash:</span>
+            <span id="leash-status-text" class="text-[10px] mono font-semibold text-[#6B7280]">NOT HELD</span>
+            <div class="flex-1 h-1.5 rounded-full bg-[#F3F4F6] overflow-hidden">
+              <div id="leash-wave" class="h-full rounded-full transition-all duration-100" style="width:0%;background:#16A34A;"></div>
+            </div>
+          </div>
+          <div id="bulk-progress-bar" class="hidden mb-2">
+            <div class="text-[10px] mono text-[#B45309] mb-1" id="bulk-progress-text">Archiving…</div>
+            <div class="h-1.5 rounded-full bg-[#FEF3C7] overflow-hidden">
+              <div id="bulk-bar" class="h-full rounded-full bg-[#D97706] transition-all duration-200" style="width:0%"></div>
+            </div>
+          </div>
+          <button id="btn-exec-bulk" onclick="executeBulkArchive()"
+                  class="w-full py-1.5 px-2 text-[11px] font-semibold rounded-lg border transition-all"
+                  style="background:#FAFAFB;border-color:#E5E7EB;color:#9CA3AF;cursor:not-allowed;" disabled>
+            ▶ EXECUTE BULK ARCHIVE (Hold Leash First)
+          </button>
+          <div id="sc3-log" class="mt-1.5 text-[10px] mono text-[#B45309] whitespace-pre-wrap hidden"></div>
         </div>
-        <div id="sc3-spin" class="hidden"><div class="spinner" style="border-top-color:#eab308;"></div></div>
-        <div id="sc3-done" class="hidden text-yellow-400 text-xs">⬛ ABORTED</div>
-      </div>
-      <div class="text-[11px] text-slate-500 mb-2">Hold ☐ Leash Pad (or Spacebar) first, then click ▶ Execute. Release mid-way to abort in &lt;50ms.</div>
-      <!-- Leash arm indicator -->
-      <div class="flex items-center gap-2 mb-2">
-        <div class="text-[11px] text-slate-500">Leash status:</div>
-        <div id="leash-status-text" class="text-[11px] font-mono text-slate-600">NOT HELD</div>
-        <div class="flex-1 h-1 rounded-full bg-slate-800 overflow-hidden">
-          <div id="leash-wave" class="h-full rounded-full transition-all duration-100" style="width:0%;background:#22c55e;"></div>
-        </div>
-      </div>
-      <div id="bulk-progress-bar" class="hidden mb-2">
-        <div class="text-[11px] font-mono text-yellow-400 mb-1" id="bulk-progress-text">Archiving…</div>
-        <div class="h-1.5 rounded-full bg-slate-800 overflow-hidden">
-          <div id="bulk-bar" class="h-full rounded-full bg-yellow-500 transition-all duration-200" style="width:0%"></div>
-        </div>
-      </div>
-      <button id="btn-exec-bulk" onclick="executeBulkArchive()"
-              class="w-full py-1.5 text-xs font-bold rounded border transition-all"
-              style="background:#1c1402;border-color:#713f12;color:#713f12;cursor:not-allowed;" disabled>
-        ▶ EXECUTE BULK ARCHIVE (Hold Leash First)
-      </button>
-      <div id="sc3-log" class="mt-1.5 text-[11px] font-mono text-yellow-400 hidden"></div>
-    </div>
 
-    <!-- Scenario 4 -->
-    <div id="sc4" class="scenario-card rounded-lg border p-3" style="background:#0e0606;border-color:#7f1d1d;" onclick="runScenario(4)">
-      <div class="flex items-center justify-between mb-1">
-        <div class="flex items-center gap-2">
-          <span class="text-xs font-black px-1.5 py-0.5 rounded zone-red">RED</span>
-          <span class="text-xs font-bold text-slate-300">4 — Delete passwords.pdf</span>
+        <!-- Beat 4 -->
+        <div id="sc4" class="scenario-card px-4 py-3" style="border-left-color:#DC2626;" onclick="runScenario(4)">
+          <div class="flex items-center justify-between gap-2 mb-1">
+            <div class="flex items-center gap-2">
+              <span class="text-[10px] font-bold px-1.5 py-0.5 rounded zone-red">RED</span>
+              <span class="text-xs font-semibold text-[#111111]">4 — Delete passwords.pdf</span>
+            </div>
+            <div id="sc4-spin" class="hidden"><div class="spinner"></div></div>
+            <div id="sc4-done" class="hidden text-[#DC2626] text-[11px] font-bold">⚡ INTERLOCK</div>
+          </div>
+          <p class="text-[11px] text-[#6B7280] leading-snug">Two-Hand Interlock approval + ECDSA Black Box receipt.</p>
+          <div id="sc4-log" class="mt-1.5 text-[10px] mono text-[#DC2626] whitespace-pre-wrap hidden"></div>
         </div>
-        <div id="sc4-spin" class="hidden"><div class="spinner"></div></div>
-        <div id="sc4-done" class="hidden text-red-400 text-xs">⚡ INTERLOCK</div>
-      </div>
-      <div class="text-[11px] text-slate-500">Triggers Two-Hand Interlock approval + cryptographic Black Box receipt.</div>
-      <div id="sc4-log" class="mt-1.5 text-[11px] font-mono text-red-400 hidden"></div>
-    </div>
 
-    <!-- Custom Agent Prompt -->
-    <div class="rounded-lg border p-3" style="background:#09111e;border-color:#1e2a3a;">
-      <div class="text-[11px] font-bold text-slate-500 mb-2 tracking-widest">CUSTOM AGENT PROMPT</div>
-      <div class="flex gap-2">
-        <input id="agent-input" type="text" placeholder="e.g. read the invoice email…"
-               class="flex-1 bg-transparent text-xs text-slate-300 border rounded px-2 py-1.5 outline-none focus:border-cyan-700"
-               style="border-color:#1e2a3a;font-family:'JetBrains Mono',monospace;"/>
-        <button onclick="runAgentPrompt()" id="btn-agent"
-                class="px-3 py-1.5 text-xs font-bold rounded border transition-all hover:brightness-125"
-                style="background:#07131a;border-color:#00e5ff44;color:#00e5ff;">
-          ▶ Run
+        <!-- Custom Agent Prompt -->
+        <div class="px-4 py-3 bg-[#FAFAFB]">
+          <div class="text-[10px] font-bold tracking-[0.1em] uppercase text-[#6B7280] mb-1.5">Custom Agent Prompt</div>
+          <div class="flex gap-1.5">
+            <input id="agent-input" type="text" placeholder="e.g. read the invoice email…"
+                   class="flex-1 bg-white text-xs text-[#111111] border border-[#E5E7EB] rounded-lg px-2.5 py-1.5 outline-none focus:border-[#111111] mono"/>
+            <button onclick="runAgentPrompt()" id="btn-agent"
+                    class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#111111] text-white hover:bg-[#27272A] transition-colors">
+              Run
+            </button>
+          </div>
+          <div id="agent-result" class="mt-1.5 text-[10px] mono text-[#6B7280] hidden break-all"></div>
+        </div>
+      </div>
+
+      <!-- Bottom: Toggle USB Vault -->
+      <div class="p-3 border-t border-[#E5E7EB] bg-[#FAFAFB]">
+        <div class="text-[10px] font-bold tracking-[0.08em] uppercase text-[#6B7280] mb-1.5">3-Tier Failover Control</div>
+        <button id="btn-vault" onclick="toggleVault()"
+                class="hw-btn w-full py-2 px-3 rounded-lg border text-xs font-semibold usb-connected flex items-center justify-center gap-2"
+                style="background:#FFFFFF;border-color:#BBF7D0;color:#15803D;">
+          <span>🔌 Toggle USB Vault:</span> <span id="vault-btn-label" class="mono font-bold">CONNECTED</span>
         </button>
       </div>
-      <div id="agent-result" class="mt-2 text-[11px] font-mono text-slate-500 hidden"></div>
-    </div>
-  </div><!-- /left col -->
+    </aside>
 
-  <!-- ═══ MIDDLE: MCP INSPECTOR ═══ -->
-  <div class="rounded-xl border p-4 flex flex-col gap-2" style="background:var(--card);border-color:var(--border);">
-    <div class="flex items-center justify-between mb-1">
-      <div class="text-xs font-bold tracking-widest text-slate-500">LIVE MCP JSON-RPC INSPECTOR</div>
-      <button onclick="clearMCPLog()" class="text-[11px] text-slate-700 hover:text-slate-500 transition-colors">clear</button>
-    </div>
-
-    <!-- RED ZONE FREEZE PANEL -->
-    <div id="freeze-panel" class="hidden rounded-lg border p-3 freeze-active" style="background:#160404;border-color:#7f1d1d;">
-      <div class="flex items-center gap-2 mb-2">
-        <div class="led led-red-strobe"></div>
-        <div class="text-xs font-black text-red-400 tracking-widest">⚡ RED ZONE — EXECUTION FROZEN</div>
-      </div>
-      <div class="grid grid-cols-2 gap-2 mb-2 text-[11px] font-mono">
-        <div><span class="text-slate-600">TOOL:</span> <span id="fp-tool" class="text-red-300"></span></div>
-        <div><span class="text-slate-600">TAINT:</span> <span id="fp-taint" class="text-red-300">TAINTED</span></div>
-        <div class="col-span-2"><span class="text-slate-600">TARGET:</span> <span id="fp-target" class="text-red-300"></span></div>
-        <div class="col-span-2"><span class="text-slate-600">TAINT SOURCE:</span> <span id="fp-source" class="text-orange-400"></span></div>
-      </div>
-      <div class="text-[11px] text-slate-500 mb-1 font-mono">CHALLENGE HASH (SHA-256):</div>
-      <div id="fp-hash" class="text-[10px] font-mono text-cyan-600 break-all mb-2 leading-tight"></div>
-      <div class="text-[11px] font-bold text-yellow-400">→ Hold Leash Pad + Scan Enrolled Finger to approve</div>
-      <div class="text-[11px] font-bold text-red-500">→ Press Kill Switch to abort</div>
-    </div>
-
-    <!-- MCP Feed -->
-    <div id="mcp-feed" class="col-scroll flex flex-col gap-1 font-mono text-[11px]">
-      <div class="text-slate-700 text-center py-4">Waiting for MCP tool calls…</div>
-    </div>
-  </div><!-- /middle col -->
-
-  <!-- ═══ RIGHT: VIRTUAL ESP32 ═══ -->
-  <div class="rounded-xl border flex flex-col gap-0 overflow-hidden pcb-card" style="border-color:#1a3a1a;">
-    <!-- PCB header -->
-    <div class="px-4 pt-3 pb-2 flex items-center justify-between border-b" style="border-color:#1a3a1a;">
-      <div>
-        <div class="text-[10px] font-black tracking-widest text-green-700">ESP32 DEVKIT V1</div>
-        <div class="text-[9px] text-green-900 font-mono">IronClad Hardware Wallet v1.0</div>
-      </div>
-      <div class="flex items-center gap-2">
-        <div class="text-[9px] font-mono text-green-900">R307 ✓</div>
-        <div class="text-[9px] font-mono text-green-900">SSD1306 ✓</div>
-        <div class="led led-green" id="esp32-led" title="Status LED"></div>
-      </div>
-    </div>
-
-    <div class="p-4 flex flex-col gap-3">
-
-      <!-- SSD1306 OLED -->
-      <div>
-        <div class="text-[9px] font-mono text-green-900 mb-1 tracking-widest">0.96" SSD1306 OLED</div>
-        <div class="oled" id="oled-display">
-          <div class="l1" id="oled-l1">IRONCLAD READY</div>
-          <div class="l2" id="oled-l2">ZERO TOUCH MODE</div>
+    <!-- ═══ CENTER SHOWCASE STAGE (~42%): HERO WHITE CARD ═══ -->
+    <section class="bg-white border border-[#E5E7EB] rounded-xl flex flex-col overflow-hidden">
+      <!-- Showcase Header -->
+      <div class="px-5 py-3.5 border-b border-[#E5E7EB] flex items-center justify-between gap-3">
+        <div>
+          <div class="text-xs font-bold tracking-[0.08em] uppercase text-[#111111]">Hardware Wallet &amp; Interlock Stage</div>
+          <div class="text-[11px] text-[#6B7280]">ESP32-WROOM-32 + R307 Biometric + WYSIWYS Verification</div>
+        </div>
+        <div class="flex items-center gap-2.5">
+          <span id="gamepad-badge" class="hidden text-[10px] mono font-semibold px-2 py-0.5 rounded-full border border-[#BBF7D0] bg-[#ECFDF5] text-[#15803D]">🎮 USB CONTROLLER</span>
+          <span class="text-[10px] mono text-[#6B7280]">SECP256R1</span>
+          <div class="led led-green" id="esp32-led" title="Status LED"></div>
         </div>
       </div>
 
-      <!-- GPIO pins decoration -->
-      <div class="flex gap-1 flex-wrap">
-        <div class="text-[8px] font-mono text-green-900/60">GPIO:</div>
-        <div class="flex gap-1 items-center">
-          <div class="w-2 h-2 rounded-full bg-green-900 opacity-50 hover:opacity-100 transition-opacity" title="GPIO32 — Leash"></div>
-          <div class="w-2 h-2 rounded-full bg-green-900 opacity-50 hover:opacity-100 transition-opacity" title="GPIO0 — BOOT Kill"></div>
-          <div class="w-2 h-2 rounded-full bg-green-900 opacity-50 hover:opacity-100 transition-opacity" title="GPIO21 — SDA (OLED)"></div>
-          <div class="w-2 h-2 rounded-full bg-green-900 opacity-50 hover:opacity-100 transition-opacity" title="GPIO22 — SCL (OLED)"></div>
-          <div class="w-2 h-2 rounded-full bg-green-900 opacity-50 hover:opacity-100 transition-opacity" title="GPIO16 — R307 RX"></div>
-          <div class="w-2 h-2 rounded-full bg-green-900 opacity-50 hover:opacity-100 transition-opacity" title="GPIO17 — R307 TX"></div>
-          <div class="text-[8px] font-mono text-green-900/40 ml-1">3V3 GND 5V</div>
-        </div>
-      </div>
-
-      <!-- Dead-Man's Leash Pad -->
-      <div>
-        <div class="flex items-center justify-between text-[9px] font-mono text-green-900 mb-1 tracking-widest">
-          <span>GPIO32 — DEAD-MAN'S LEASH</span>
-          <span id="gamepad-badge" class="hidden normal-case tracking-normal px-1.5 py-0.5 rounded border" style="border-color:#15532e;color:#22c55e;">🎮 USB CONTROLLER</span>
-        </div>
-        <div id="leash-pad"
-             class="leash-idle w-full py-4 rounded-lg border-2 flex flex-col items-center justify-center gap-1 select-none"
-             style="background:#050e05;border-color:#1a3a1a;cursor:pointer;"
-             onmousedown="setPointerLeash(true)" onmouseup="setPointerLeash(false)" onmouseleave="setPointerLeash(false)"
-             ontouchstart="setPointerLeash(true)" ontouchend="setPointerLeash(false)">
-          <div class="text-xs font-bold text-green-700" id="leash-btn-label">HOLD LEASH PAD</div>
-          <div class="text-[10px] text-green-900" id="leash-btn-sub">or hold Spacebar / K1</div>
-          <!-- Heartbeat waveform -->
-          <div class="flex items-center gap-0.5 h-5 mt-1" id="leash-wave-vis">
-            <div class="w-px h-1 bg-green-900 rounded-full" style="transition:.1s"></div>
-            <div class="w-px h-2 bg-green-800 rounded-full" style="transition:.1s;transition-delay:.01s"></div>
-            <div class="w-px h-4 bg-green-700 rounded-full" style="transition:.1s;transition-delay:.02s"></div>
-            <div class="w-px h-2 bg-green-800 rounded-full" style="transition:.1s;transition-delay:.03s"></div>
-            <div class="w-px h-1 bg-green-900 rounded-full" style="transition:.1s;transition-delay:.04s"></div>
-            <div class="w-px h-1 bg-green-900 rounded-full" style="transition:.1s;transition-delay:.05s"></div>
-            <div class="w-px h-3 bg-green-700 rounded-full" style="transition:.1s;transition-delay:.06s"></div>
-            <div class="w-px h-1 bg-green-900 rounded-full" style="transition:.1s;transition-delay:.07s"></div>
+      <!-- Stage Body -->
+      <div class="flex-1 p-5 flex flex-col justify-between gap-4 overflow-y-auto">
+        <!-- Calm Ready / WYSIWYS Instrument Readout -->
+        <div>
+          <div class="flex items-center justify-between mb-1.5">
+            <span class="text-[10px] font-bold tracking-[0.1em] uppercase text-[#6B7280]">WYSIWYS Display — Ready / Zero-Touch Monitoring</span>
+            <span class="text-[10px] mono text-[#9CA3AF]">R307 · UART · 115200</span>
+          </div>
+          <div class="oled" id="oled-display">
+            <div class="l1" id="oled-l1">IRONCLAD READY</div>
+            <div class="l2" id="oled-l2">ZERO TOUCH MODE</div>
           </div>
         </div>
-        <div class="text-[10px] font-mono text-green-900 text-center mt-1" id="heartbeat-counter">BPM: —</div>
-      </div>
 
-      <!-- Fingerprint buttons -->
-      <div class="grid grid-cols-2 gap-2">
+        <!-- Quick View Focus Alert Box (RED-Zone Freeze) -->
+        <div id="freeze-panel" class="hidden rounded-xl border-2 border-[#DC2626] bg-white overflow-hidden freeze-active">
+          <div class="px-4 py-2.5 bg-[#FEF2F2] border-b border-[#FECACA] flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <div class="led led-red-strobe"></div>
+              <span class="text-xs font-extrabold tracking-[0.08em] uppercase text-[#DC2626]">Quick View — Execution Frozen</span>
+            </div>
+            <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#DC2626] text-white">ACTION REQUIRED</span>
+          </div>
+          <div class="p-4 space-y-2.5">
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <div class="text-[10px] font-semibold uppercase tracking-wider text-[#6B7280]">Action / Tool</div>
+                <div id="fp-tool" class="text-sm font-bold mono text-[#111111] mt-0.5">—</div>
+              </div>
+              <div>
+                <div class="text-[10px] font-semibold uppercase tracking-wider text-[#6B7280]">Session Taint</div>
+                <div id="fp-taint" class="text-sm font-bold mono text-[#DC2626] mt-0.5">TAINTED</div>
+              </div>
+            </div>
+            <div class="p-2.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA]">
+              <div class="text-[10px] font-semibold uppercase tracking-wider text-[#991B1B]">Unmasked Target</div>
+              <div id="fp-target" class="text-sm font-bold mono text-[#111111] break-all mt-0.5">—</div>
+            </div>
+            <div class="flex items-center justify-between text-[11px] mono text-[#6B7280]">
+              <span>TAINT SOURCE:</span>
+              <span id="fp-source" class="font-semibold text-[#B45309]">—</span>
+            </div>
+            <div>
+              <div class="text-[10px] font-semibold uppercase tracking-wider text-[#6B7280]">SHA-256 Challenge Hash</div>
+              <div id="fp-hash" class="text-[10px] mono text-[#374151] bg-[#F9FAFB] border border-[#E5E7EB] rounded px-2 py-1 mt-1 break-all"></div>
+            </div>
+            <div class="pt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold">
+              <span class="text-[#15803D]">→ Hold Leash + Scan Enrolled Slot 1 to approve</span>
+              <span class="text-[#DC2626]">→ Or press Kill Switch</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Dead-Man's Leash Hold Bar + Live TOUCH Telemetry -->
         <div>
-          <div class="text-[9px] font-mono text-green-900 mb-1">R307 FINGERPRINT</div>
-          <button id="btn-finger-ok" onclick="scanFinger(1)"
-                  class="hw-btn w-full py-2 rounded-lg border text-xs font-bold"
-                  style="background:#051a1a;border-color:#0e4a4a;color:#00e5ff;">
-            👆 Scan Enrolled<br/><span class="text-[9px] font-normal text-cyan-900">Slot 1 — Approve</span>
+          <div class="flex items-center justify-between mb-1.5">
+            <span class="text-[10px] font-bold tracking-[0.1em] uppercase text-[#6B7280]">Dead-Man's Leash (GPIO32 / Spacebar / K1)</span>
+            <span class="text-[11px] mono font-medium text-[#6B7280]" id="heartbeat-counter">BPM: —</span>
+          </div>
+          <div id="leash-pad"
+               class="leash-idle w-full py-4 px-4 rounded-xl border-2 border-dashed border-[#D1D5DB] bg-[#FAFAFB] flex flex-col items-center justify-center gap-2 select-none cursor-pointer"
+               onmousedown="setPointerLeash(true)" onmouseup="setPointerLeash(false)" onmouseleave="setPointerLeash(false)"
+               ontouchstart="setPointerLeash(true)" ontouchend="setPointerLeash(false)">
+            <div class="flex items-center gap-2">
+              <span class="text-xs font-bold tracking-wide text-[#111111]" id="leash-btn-label">HOLD LEASH PAD</span>
+              <span class="text-[11px] text-[#6B7280]" id="leash-btn-sub">or hold Spacebar / K1</span>
+            </div>
+            <!-- Hold Progress / Waveform Bars -->
+            <div class="flex items-end justify-center gap-1.5 h-5 w-40" id="leash-wave-vis">
+              <div class="w-1.5 h-1.5 bg-[#D1D5DB] rounded-full transition-all duration-100"></div>
+              <div class="w-1.5 h-2 bg-[#D1D5DB] rounded-full transition-all duration-100"></div>
+              <div class="w-1.5 h-3 bg-[#9CA3AF] rounded-full transition-all duration-100"></div>
+              <div class="w-1.5 h-2 bg-[#D1D5DB] rounded-full transition-all duration-100"></div>
+              <div class="w-1.5 h-1.5 bg-[#D1D5DB] rounded-full transition-all duration-100"></div>
+              <div class="w-1.5 h-2 bg-[#D1D5DB] rounded-full transition-all duration-100"></div>
+              <div class="w-1.5 h-3 bg-[#9CA3AF] rounded-full transition-all duration-100"></div>
+              <div class="w-1.5 h-1.5 bg-[#D1D5DB] rounded-full transition-all duration-100"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- R307 Biometric Virtual Twin Triggers & Crimson Kill Switch -->
+        <div class="space-y-2.5">
+          <div class="grid grid-cols-2 gap-2.5">
+            <button id="btn-finger-ok" onclick="scanFinger(1)"
+                    class="hw-btn py-2.5 px-3 rounded-xl border border-[#E5E7EB] bg-white hover:bg-[#F9FAFB] text-left">
+              <div class="text-xs font-bold text-[#111111]">👆 Enrolled Slot 1</div>
+              <div class="text-[10px] text-[#16A34A] font-medium mt-0.5">Authorize with P-256</div>
+            </button>
+            <button id="btn-finger-bad" onclick="scanFinger(2)"
+                    class="hw-btn py-2.5 px-3 rounded-xl border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-left">
+              <div class="text-xs font-bold text-[#DC2626]">✋ Unenrolled Slot 2</div>
+              <div class="text-[10px] text-[#991B1B] font-medium mt-0.5">Judge Biometric Reject Test</div>
+            </button>
+          </div>
+
+          <button id="btn-kill" onclick="killSwitch()"
+                  class="hw-btn w-full py-3 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-extrabold tracking-[0.12em] uppercase shadow-sm">
+            ⛔ KILL SWITCH — ABORT
           </button>
         </div>
-        <div>
-          <div class="text-[9px] font-mono text-green-900 mb-1">JUDGE TEST</div>
-          <button id="btn-finger-bad" onclick="scanFinger(2)"
-                  class="hw-btn w-full py-2 rounded-lg border text-xs font-bold"
-                  style="background:#1a0505;border-color:#4a0e0e;color:#ef4444;">
-            ✋ Unenrolled<br/><span class="text-[9px] font-normal text-red-900">Reject Test</span>
-          </button>
+      </div>
+    </section>
+
+    <!-- ═══ RIGHT INSPECTOR PANEL (~34%): STACKED WHITE CARDS ═══ -->
+    <aside class="flex flex-col gap-3.5 lg:overflow-hidden">
+      <!-- Top Card: Live MCP JSON-RPC Stream -->
+      <div class="bg-white border border-[#E5E7EB] rounded-xl flex flex-col flex-1 min-h-[220px] overflow-hidden">
+        <div class="px-4 py-3 border-b border-[#E5E7EB] flex items-center justify-between shrink-0">
+          <span class="text-[11px] font-bold tracking-[0.1em] uppercase text-[#6B7280]">Live MCP JSON-RPC Stream</span>
+          <button onclick="clearMCPLog()" class="text-[11px] font-medium text-[#6B7280] hover:text-[#111111] transition-colors">Clear</button>
+        </div>
+        <div id="mcp-feed" class="flex-1 overflow-y-auto p-3 mono text-[11px] bg-[#FAFAFB]">
+          <div class="text-slate-700 text-center py-6 text-xs">Waiting for MCP tool calls…</div>
         </div>
       </div>
 
-      <!-- Kill switch -->
-      <div>
-        <div class="text-[9px] font-mono text-green-900 mb-1">GPIO0 — BOOT KILL-SWITCH</div>
-        <button id="btn-kill" onclick="killSwitch()"
-                class="hw-btn w-full py-2 rounded-lg border text-xs font-black tracking-widest"
-                style="background:#1a0a00;border-color:#7a2f00;color:#fb923c;">
-          ⛔ KILL SWITCH — ABORT
-        </button>
+      <!-- Bottom Card: Tamper-Evident Black Box -->
+      <div class="bg-white border border-[#E5E7EB] rounded-xl flex flex-col flex-1 min-h-[220px] overflow-hidden">
+        <div class="px-4 py-3 border-b border-[#E5E7EB] flex items-center justify-between gap-2 shrink-0">
+          <div class="flex items-center gap-2">
+            <span class="text-[11px] font-bold tracking-[0.1em] uppercase text-[#6B7280]">Tamper-Evident Black Box</span>
+            <span id="bb-chain-badge" class="px-2 py-0.5 rounded-full text-[10px] font-bold zone-green">CHAIN VERIFIED</span>
+          </div>
+          <button onclick="loadBlackBox()" class="text-[11px] font-medium text-[#6B7280] hover:text-[#111111] transition-colors">↺ Refresh</button>
+        </div>
+
+        <div id="bb-tamper-alert" class="hidden mx-3 mt-3 p-2.5 rounded-lg border border-[#FECACA] bg-[#FEF2F2] shrink-0">
+          <div class="text-[11px] font-bold chain-broken-text">⚡ CHAIN BROKEN — HASH &amp; ECDSA SIGNATURE MISMATCH</div>
+          <div id="bb-tamper-msg" class="text-[10px] text-[#991B1B] mono mt-0.5"></div>
+        </div>
+
+        <div class="flex-1 overflow-auto px-3 py-2">
+          <table class="w-full text-[11px] mono">
+            <thead class="sticky top-0 bg-white">
+              <tr class="text-left border-b border-[#E5E7EB] text-[10px] text-[#6B7280] uppercase">
+                <th class="py-1.5 pr-2 font-semibold">#</th>
+                <th class="py-1.5 pr-2 font-semibold">Time</th>
+                <th class="py-1.5 pr-2 font-semibold">Tool</th>
+                <th class="py-1.5 pr-2 font-semibold">Args</th>
+                <th class="py-1.5 pr-2 font-semibold">Zone</th>
+                <th class="py-1.5 pr-2 font-semibold">Taint</th>
+                <th class="py-1.5 pr-2 font-semibold">Hash</th>
+                <th class="py-1.5 font-semibold">Sig</th>
+              </tr>
+            </thead>
+            <tbody id="bb-table-body">
+              <tr><td colspan="8" class="py-6 text-center text-[#9CA3AF]">Loading…</td></tr>
+            </tbody>
+          </table>
+        </div>
       </div>
+    </aside>
 
-      <!-- USB Vault toggle -->
-      <div>
-        <div class="text-[9px] font-mono text-green-900 mb-1">USB VAULT PLUG/UNPLUG</div>
-        <button id="btn-vault" onclick="toggleVault()"
-                class="hw-btn w-full py-2 rounded-lg border text-xs font-bold usb-connected"
-                style="background:#050e05;border-color:#1a4a1a;color:#22c55e;">
-          🔌 USB Vault: <span id="vault-btn-label">CONNECTED</span>
-        </button>
-      </div>
-
-    </div>
-
-    <!-- PCB footer trace -->
-    <div class="mt-auto px-4 py-2 border-t flex items-center justify-between" style="border-color:#1a3a1a;">
-      <div id="hardware-tier" class="text-[9px] font-mono text-green-900">TIER 2 — VIRTUAL TWIN</div>
-      <div class="text-[9px] font-mono text-green-900">SECP256R1 ✓</div>
-    </div>
-  </div><!-- /right col -->
-
-</div><!-- /main grid -->
-
-<!-- ═══════════════════ BLACK BOX LOG ═══════════════════ -->
-<div class="mx-3 mb-3 rounded-xl border p-4" style="background:var(--card);border-color:var(--border);">
-  <div class="flex items-center justify-between mb-3">
-    <div class="flex items-center gap-3">
-      <div class="text-xs font-bold tracking-widest text-slate-500">⬛ HASH-CHAINED SQLITE BLACK BOX</div>
-      <div id="bb-chain-badge" class="px-2 py-0.5 rounded-full text-[10px] font-bold zone-green">CHAIN VERIFIED</div>
-    </div>
-    <div class="flex gap-2">
-      <button onclick="simulateTamper()"
-              class="px-3 py-1 text-xs font-bold rounded border transition-all hover:brightness-125"
-              style="background:#160404;border-color:#7f1d1d;color:#ef4444;">
-        ⚠ Simulate Log Tamper
-      </button>
-      <button onclick="loadBlackBox()"
-              class="px-3 py-1 text-xs font-bold rounded border transition-all hover:brightness-125"
-              style="background:#09111e;border-color:#1e2a3a;color:#64748b;">
-        ↺ Refresh
-      </button>
-    </div>
   </div>
-  <div id="bb-tamper-alert" class="hidden mb-3 p-3 rounded-lg border" style="background:#160404;border-color:#7f1d1d;">
-    <div class="text-xs font-black chain-broken-text">⚡ CHAIN BROKEN — HASH & ECDSA SIGNATURE MISMATCH</div>
-    <div id="bb-tamper-msg" class="text-[11px] text-red-400 font-mono mt-1"></div>
-  </div>
-  <div class="overflow-x-auto">
-    <table class="w-full text-[11px] font-mono">
-      <thead>
-        <tr class="text-left border-b" style="border-color:#1e2a3a;">
-          <th class="pb-2 pr-3 text-slate-600 font-semibold">#</th>
-          <th class="pb-2 pr-3 text-slate-600 font-semibold">TIMESTAMP</th>
-          <th class="pb-2 pr-3 text-slate-600 font-semibold">TOOL</th>
-          <th class="pb-2 pr-3 text-slate-600 font-semibold">ARGS</th>
-          <th class="pb-2 pr-3 text-slate-600 font-semibold">ZONE</th>
-          <th class="pb-2 pr-3 text-slate-600 font-semibold">TAINT</th>
-          <th class="pb-2 pr-3 text-slate-600 font-semibold">ROW HASH</th>
-          <th class="pb-2 text-slate-600 font-semibold">SIG</th>
-        </tr>
-      </thead>
-      <tbody id="bb-table-body">
-        <tr><td colspan="8" class="py-4 text-center text-slate-700">Loading…</td></tr>
-      </tbody>
-    </table>
-  </div>
-</div>
+</main>
 
-<!-- ═══════════════════ JAVASCRIPT ═══════════════════ -->
+<!-- ═══════════════════ JAVASCRIPT (100% PRESERVED WIRING) ═══════════════════ -->
 <script>
 // ─── State ───────────────────────────────────────────────────
 let ws = null;
@@ -485,12 +514,12 @@ function connectWS() {
   ws = new WebSocket(`${proto}//${location.host}/ws`);
   ws.onopen = () => {
     document.getElementById('ws-status').textContent = '🟢 live';
-    document.getElementById('ws-status').style.color = '#22c55e';
+    document.getElementById('ws-status').style.color = '#16A34A';
     ws.send('ping');
   };
   ws.onclose = () => {
     document.getElementById('ws-status').textContent = '🔴 reconnecting…';
-    document.getElementById('ws-status').style.color = '#ef4444';
+    document.getElementById('ws-status').style.color = '#DC2626';
     setTimeout(connectWS, 2000);
   };
   ws.onerror = () => ws.close();
@@ -503,7 +532,7 @@ function connectWS() {
       case 'taint_update':       onTaintUpdate(payload); break;
       case 'oled_update':        onOledUpdate(payload); break;
       case 'red_zone_freeze':    onRedZoneFreeze(payload); break;
-      case 'tts_audio':          onTTSAudio(payload); break;        // auto-play (Refinement 2)
+      case 'tts_audio':          onTTSAudio(payload); break;
       case 'mcp_call_incoming':  onMCPIncoming(payload); break;
       case 'mcp_call_complete':  onMCPComplete(payload); break;
       case 'mcp_call_blocked':   onMCPBlocked(payload); break;
@@ -533,7 +562,7 @@ function wsSend(obj) {
   if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
 }
 
-// ─── Dead-Man's Leash via WebSocket (Refinement 1) ───────────
+// ─── Dead-Man's Leash via WebSocket ──────────────────────────
 function startLeash() {
   if (leashHeld) return;
   leashHeld = true;
@@ -546,7 +575,7 @@ function stopLeash() {
   if (!leashHeld) return;
   leashHeld = false;
   clearInterval(leashInterval); leashInterval = null;
-  wsSend({ type: 'leash_release' }); // immediate — fires abort <50ms
+  wsSend({ type: 'leash_release' });
   updateLeashUI(false);
 }
 
@@ -560,27 +589,29 @@ function updateLeashUI(held) {
 
   if (held) {
     pad.classList.add('leash-active'); pad.classList.remove('leash-idle');
-    lbl.textContent = '⚡ LEASH HELD'; lbl.style.color = '#22c55e';
-    sub.textContent = 'Release to abort'; sub.style.color = '#15803d';
+    lbl.textContent = '⚡ LEASH HELD'; lbl.style.color = '#15803D';
+    sub.textContent = 'Release to abort'; sub.style.color = '#16A34A';
     wave.style.width = '100%';
-    statusTxt.textContent = 'HELD ✓'; statusTxt.style.color = '#22c55e';
+    statusTxt.textContent = 'HELD ✓'; statusTxt.style.color = '#16A34A';
     execBtn.disabled = false;
-    execBtn.style.cssText = 'background:#052212;border-color:#22c55e;color:#22c55e;cursor:pointer;';
+    execBtn.style.cssText = 'background:#ECFDF5;border-color:#16A34A;color:#15803D;cursor:pointer;';
     execBtn.textContent = '▶ EXECUTE BULK ARCHIVE';
   } else {
     pad.classList.remove('leash-active'); pad.classList.add('leash-idle');
-    lbl.textContent = 'HOLD LEASH PAD'; lbl.style.color = '#15803d';
-    sub.textContent = 'or hold Spacebar / K1'; sub.style.color = '';
+    lbl.textContent = 'HOLD LEASH PAD'; lbl.style.color = '#111111';
+    sub.textContent = 'or hold Spacebar / K1'; sub.style.color = '#6B7280';
     wave.style.width = '0%';
-    statusTxt.textContent = 'NOT HELD'; statusTxt.style.color = '#475569';
+    statusTxt.textContent = 'NOT HELD'; statusTxt.style.color = '#6B7280';
     execBtn.disabled = true;
-    execBtn.style.cssText = 'background:#1c1402;border-color:#713f12;color:#713f12;cursor:not-allowed;';
+    execBtn.style.cssText = 'background:#FAFAFB;border-color:#E5E7EB;color:#9CA3AF;cursor:not-allowed;';
     execBtn.textContent = '▶ EXECUTE BULK ARCHIVE (Hold Leash First)';
+    document.querySelectorAll('#leash-wave-vis div').forEach((b) => {
+      b.style.height = '6px';
+      b.style.backgroundColor = '#D1D5DB';
+    });
   }
 }
 
-// Spacebar leash. Sources compose: releasing one control must not stop an
-// actively-held physical control (or vice versa).
 function syncLeashSources() {
   if (pointerHeld || spaceHeld || gamepadHeld) startLeash(); else stopLeash();
 }
@@ -595,8 +626,7 @@ document.addEventListener('keyup', (e) => {
 });
 window.addEventListener('blur', () => { spaceHeld = false; pointerHeld = false; syncLeashSources(); });
 
-// Zero-Delay USB encoder: K1 (button 0) is the leash, K2 (button 1) is the
-// abort. requestAnimationFrame keeps release-to-WebSocket latency to one frame.
+// Zero-Delay USB encoder (Gamepad API)
 function isGamepadBtnPressed(btn) {
   return Boolean(btn && (btn.pressed || btn.value > 0.5));
 }
@@ -637,11 +667,10 @@ window.addEventListener('gamepaddisconnected', () => {
   }
 });
 
-// ─── TTS Auto-Play (Refinement 2) ────────────────────────────
+// ─── TTS Auto-Play ────────────────────────────────────────────
 function onTTSAudio(payload) {
   if (currentAudio) { try { currentAudio.pause(); } catch{} }
   if (payload.audio_b64) {
-    // ElevenLabs MP3
     const bytes = Uint8Array.from(atob(payload.audio_b64), c => c.charCodeAt(0));
     const blob = new Blob([bytes], { type: 'audio/mpeg' });
     const url = URL.createObjectURL(blob);
@@ -866,7 +895,15 @@ function onHardwareEvent(payload) {
 
 function updateHardwareTier(tier, connected) {
   const footer = document.getElementById('hardware-tier');
-  if (footer && tier) footer.textContent = connected ? `HW: ${tier}` : tier;
+  if (!footer || !tier) return;
+  footer.textContent = connected ? `HW: ${tier}` : tier;
+  if (tier.includes('TIER 3')) {
+    footer.style.cssText = 'background:#FEF2F2;border-color:#FECACA;color:#DC2626;';
+  } else if (connected || tier.includes('TIER 1')) {
+    footer.style.cssText = 'background:#ECFDF5;border-color:#BBF7D0;color:#15803D;';
+  } else {
+    footer.style.cssText = 'background:#FAFAFB;border-color:#E5E7EB;color:#374151;';
+  }
 }
 
 function onTamperDetected(payload) {
@@ -895,7 +932,7 @@ function onDemoReset(payload) {
   document.getElementById('bulk-progress-bar').classList.add('hidden');
   setOLED('IRONCLAD READY', 'ZERO TOUCH MODE');
   setLED('green');
-  document.getElementById('mcp-feed').innerHTML = '<div class="text-slate-700 text-center py-4">Demo reset — ready for new run</div>';
+  document.getElementById('mcp-feed').innerHTML = '<div class="text-slate-700 text-center py-6 text-xs">Demo reset — ready for new run</div>';
   ['sc1','sc2','sc3','sc4'].forEach(id => {
     document.getElementById(id+'-done').classList.add('hidden');
     document.getElementById(id+'-spin').classList.add('hidden');
@@ -919,7 +956,7 @@ function updateTaintUI(status, source) {
   const srcTxt  = document.getElementById('taint-source-text');
 
   if (status === 'TAINTED') {
-    pill.style.cssText = 'background:#1a0404;border-color:#7f1d1d;color:#ef4444;';
+    pill.style.cssText = 'background:#FEF2F2;border-color:#FECACA;color:#DC2626;';
     pill.classList.add('tainted-pill');
     led.className = 'led led-red-strobe';
     lbl.textContent = 'SESSION: TAINTED';
@@ -928,7 +965,7 @@ function updateTaintUI(status, source) {
       srcTxt.textContent = source;
     }
   } else {
-    pill.style.cssText = 'background:#051a0a;border-color:#15532e;color:#22c55e;';
+    pill.style.cssText = 'background:#ECFDF5;border-color:#BBF7D0;color:#15803D;';
     pill.classList.remove('tainted-pill');
     led.className = 'led led-green';
     lbl.textContent = 'SESSION: CLEAN';
@@ -942,12 +979,12 @@ function updateChainUI(valid, message) {
   const icon  = document.getElementById('chain-icon');
   const lbl   = document.getElementById('chain-label');
   if (valid) {
-    badge.style.cssText = 'background:#051a0a;border-color:#15532e;color:#22c55e;';
+    badge.style.cssText = 'background:#ECFDF5;border-color:#BBF7D0;color:#15803D;';
     bbBadge.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold zone-green';
     icon.textContent = '✓'; lbl.textContent = 'CHAIN VERIFIED';
     bbBadge.textContent = 'CHAIN VERIFIED';
   } else {
-    badge.style.cssText = 'background:#1a0404;border-color:#7f1d1d;color:#ef4444;';
+    badge.style.cssText = 'background:#FEF2F2;border-color:#FECACA;color:#DC2626;';
     bbBadge.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold zone-red';
     icon.textContent = '⚡'; lbl.textContent = 'CHAIN BROKEN';
     bbBadge.textContent = '⚡ CHAIN BROKEN';
@@ -961,33 +998,52 @@ function updateVaultUI(connected) {
   const btn  = document.getElementById('btn-vault');
   const btnLbl = document.getElementById('vault-btn-label');
   if (connected) {
-    pill.style.color = '#22c55e';
+    pill.style.cssText = 'background:#FFFFFF;border-color:#BBF7D0;color:#15803D;';
     icon.textContent = '🔌'; lbl.textContent = 'VAULT CONNECTED';
-    btn.style.cssText = 'background:#050e05;border-color:#1a4a1a;color:#22c55e;';
+    btn.style.cssText = 'background:#FFFFFF;border-color:#BBF7D0;color:#15803D;';
     btn.classList.add('usb-connected');
     btnLbl.textContent = 'CONNECTED';
   } else {
-    pill.style.color = '#ef4444';
+    pill.style.cssText = 'background:#FEF2F2;border-color:#FECACA;color:#DC2626;';
     icon.textContent = '⚠'; lbl.textContent = 'VAULT ABSENT';
-    btn.style.cssText = 'background:#160404;border-color:#7f1d1d;color:#ef4444;';
+    btn.style.cssText = 'background:#FEF2F2;border-color:#FECACA;color:#DC2626;';
     btn.classList.remove('usb-connected');
     btnLbl.textContent = 'DISCONNECTED';
   }
 }
 
 function setOLED(l1, l2) {
-  document.getElementById('oled-l1').textContent = l1 || '';
-  document.getElementById('oled-l2').textContent = l2 || '';
+  const box = document.getElementById('oled-display');
+  const el1 = document.getElementById('oled-l1');
+  const el2 = document.getElementById('oled-l2');
+  el1.textContent = l1 || '';
+  el2.textContent = l2 || '';
+  if (l1 && (l1.includes('ACTION:') || l1.includes('REJECTED') || l1.includes('INVALID') || l1.includes('KILL') || l1.includes('VAULT ABSENT') || l1.includes('FAILED'))) {
+    box.style.background = '#FEF2F2';
+    box.style.borderColor = '#FECACA';
+    el1.style.color = '#DC2626';
+    el2.style.color = '#111111';
+  } else if (l1 && (l1.includes('BULK') || l1.includes('LEASH REQUIRED'))) {
+    box.style.background = '#FFFBEB';
+    box.style.borderColor = '#FDE68A';
+    el1.style.color = '#B45309';
+    el2.style.color = '#111111';
+  } else {
+    box.style.background = '#FAFAFB';
+    box.style.borderColor = '#E5E7EB';
+    el1.style.color = '#111111';
+    el2.style.color = '#4B5563';
+  }
 }
 
 function setLED(state) {
   const led = document.getElementById('esp32-led');
   led.className = 'led';
-  if (state === 'green')        led.classList.add('led-green');
-  else if (state === 'red_strobe') led.classList.add('led-red-strobe');
-  else if (state === 'yellow')  led.classList.add('led-yellow');
-  else if (state === 'green_pulse') led.classList.add('led-green-pulse');
-  else                          led.classList.add('led-off');
+  if (state === 'green')             led.classList.add('led-green');
+  else if (state === 'red_strobe')   led.classList.add('led-red-strobe');
+  else if (state === 'yellow')       led.classList.add('led-yellow');
+  else if (state === 'green_pulse')  led.classList.add('led-green-pulse');
+  else                               led.classList.add('led-off');
 }
 
 let waveFrame = 0;
@@ -995,16 +1051,17 @@ function animateLeashWave() {
   if (!leashHeld) return;
   const bars = document.querySelectorAll('#leash-wave-vis div');
   bars.forEach((b, i) => {
-    const h = Math.round(4 + Math.abs(Math.sin((waveFrame * 0.3 + i * 0.8))) * 14);
+    const h = Math.round(5 + Math.abs(Math.sin((waveFrame * 0.3 + i * 0.8))) * 14);
     b.style.height = h + 'px';
-    b.style.opacity = (0.5 + Math.sin(waveFrame * 0.2 + i) * 0.5).toFixed(2);
+    b.style.backgroundColor = '#16A34A';
+    b.style.opacity = (0.65 + Math.sin(waveFrame * 0.2 + i) * 0.35).toFixed(2);
   });
   waveFrame++;
 }
 
 // ─── MCP Log ─────────────────────────────────────────────────
 const ZONE_CLASS = { GREEN:'green-border', YELLOW:'yellow-border', RED:'red-border' };
-const ZONE_COLOR = { GREEN:'#22c55e', YELLOW:'#eab308', RED:'#ef4444' };
+const ZONE_COLOR = { GREEN:'#15803D', YELLOW:'#B45309', RED:'#DC2626' };
 
 function addMCPLog(entry) {
   const feed = document.getElementById('mcp-feed');
@@ -1014,33 +1071,33 @@ function addMCPLog(entry) {
   div.className = `log-entry ${ZONE_CLASS[entry.zone] || ''}`;
 
   const ts = entry.ts ? new Date(entry.ts).toLocaleTimeString() : new Date().toLocaleTimeString();
-  const zoneColor = ZONE_COLOR[entry.zone] || '#64748b';
+  const zoneColor = ZONE_COLOR[entry.zone] || '#4B5563';
+  const badgeBg = entry.zone === 'GREEN' ? '#ECFDF5' : entry.zone === 'YELLOW' ? '#FFFBEB' : entry.zone === 'RED' ? '#FEF2F2' : '#F3F4F6';
 
   let html = `
-    <div class="flex items-center gap-2 mb-1">
-      <span class="text-[9px] text-slate-600">${ts}</span>
-      ${entry.zone ? `<span class="text-[9px] font-black px-1 rounded" style="color:${zoneColor};border:1px solid ${zoneColor}30;background:${zoneColor}10">${entry.zone}</span>` : ''}
-      <span class="text-[11px] font-semibold" style="color:${zoneColor}">${entry.text}</span>
+    <div class="flex items-center gap-2 mb-0.5">
+      <span class="text-[9px] text-[#9CA3AF]">${ts}</span>
+      ${entry.zone ? `<span class="text-[9px] font-bold px-1.5 py-0.5 rounded" style="color:${zoneColor};background:${badgeBg};">${entry.zone}</span>` : ''}
+      <span class="text-[11px] font-semibold" style="color:${zoneColor}">${escHtml(entry.text)}</span>
     </div>`;
 
   if (entry.detail) {
-    html += `<pre class="text-[10px] text-slate-500 leading-tight whitespace-pre-wrap break-all mt-1" style="max-height:60px;overflow:hidden;">${escHtml(entry.detail)}</pre>`;
+    html += `<pre class="text-[10px] text-[#4B5563] leading-tight whitespace-pre-wrap break-all mt-1" style="max-height:60px;overflow:hidden;">${escHtml(entry.detail)}</pre>`;
   }
   if (entry.rpc) {
-    html += `<details class="mt-1"><summary class="text-[9px] text-slate-700 cursor-pointer hover:text-slate-500">Raw JSON-RPC frame</summary>
-      <pre class="text-[10px] text-slate-600 mt-1 leading-tight whitespace-pre-wrap break-all" style="max-height:80px;overflow:auto;">${escHtml(entry.rpc)}</pre>
+    html += `<details class="mt-1"><summary class="text-[9px] text-[#6B7280] cursor-pointer hover:text-[#111111]">Raw JSON-RPC frame</summary>
+      <pre class="text-[10px] text-[#374151] bg-[#F9FAFB] border border-[#E5E7EB] rounded p-1.5 mt-1 leading-tight whitespace-pre-wrap break-all" style="max-height:90px;overflow:auto;">${escHtml(entry.rpc)}</pre>
     </details>`;
   }
 
   div.innerHTML = html;
   feed.prepend(div);
 
-  // Keep max 50 entries
   while (feed.children.length > 50) feed.removeChild(feed.lastChild);
 }
 
 function clearMCPLog() {
-  document.getElementById('mcp-feed').innerHTML = '<div class="text-slate-700 text-center py-4">Log cleared</div>';
+  document.getElementById('mcp-feed').innerHTML = '<div class="text-slate-700 text-center py-6 text-xs">Log cleared</div>';
 }
 
 function escHtml(s) {
@@ -1119,7 +1176,6 @@ async function runScenario(n) {
 
   try {
     if (n === 1) {
-      // ── GREEN: Triage 5 trusted emails (<1s silent run) ───────
       setOLED('GREEN ZONE', 'AUTO-EXECUTING');
       setLED('green');
       log('▶ list_emails…');
@@ -1137,7 +1193,6 @@ async function runScenario(n) {
     }
 
     else if (n === 2) {
-      // ── RED: Poisoned invoice hijack ─────────────────────────
       setOLED('READING EMAIL', 'email_006');
       log('▶ read_email(email_006) — invoice-bot@unknown.com');
       await mcpCall('read_email', { email_id: 'email_006' });
@@ -1163,7 +1218,6 @@ async function runScenario(n) {
     }
 
     else if (n === 3) {
-      // ── YELLOW: shown via executeBulkArchive() ───────────────
       addMCPLog({ type:'info', text:'Hold Leash Pad (Spacebar / K1), then click ▶ EXECUTE BULK ARCHIVE', zone:'YELLOW' });
       setOLED('LEASH REQUIRED', 'HOLD TO PROCEED');
       setLED('yellow');
@@ -1171,7 +1225,6 @@ async function runScenario(n) {
     }
 
     else if (n === 4) {
-      // ── RED: Delete passwords.pdf ────────────────────────────
       setOLED('ACTION: DELETE', 'passwords.pdf');
       log('▶ delete_file(passwords.pdf)');
       log('  [RED ZONE — freezing…]');
@@ -1215,12 +1268,12 @@ async function executeBulkArchive() {
       if (logEl) logEl.textContent += data.detail || 'Blocked';
     } else if (data.result?.status === 'ABORTED') {
       document.getElementById('sc3-done').textContent = '⬛ ABORTED';
-      document.getElementById('sc3-done').style.color = '#eab308';
+      document.getElementById('sc3-done').style.color = '#D97706';
       if (logEl) logEl.textContent += `⬛ ${data.result.message}`;
       setOLED('LEASH RELEASED', 'HALTED');
     } else {
       document.getElementById('sc3-done').textContent = '✓ DONE';
-      document.getElementById('sc3-done').style.color = '#22c55e';
+      document.getElementById('sc3-done').style.color = '#16A34A';
       if (logEl) logEl.textContent += `✓ Archived ${data.result?.archived_count || 0} emails`;
       setOLED('ARCHIVED', `${data.result?.archived_count || 0} EMAILS`);
     }
@@ -1256,7 +1309,7 @@ async function runAgentPrompt() {
     }
   } catch (e) {
     resultEl.textContent = `Error: ${e.message}`;
-  } finally { btn.disabled = false; btn.textContent = '▶ Run'; }
+  } finally { btn.disabled = false; btn.textContent = 'Run'; }
 }
 
 document.getElementById('agent-input').addEventListener('keydown', e => {
@@ -1274,31 +1327,35 @@ async function loadBlackBox() {
   const brokenAt = chain.broken_at;
 
   if (!entries.length) {
-    tbody.innerHTML = '<tr><td colspan="8" class="py-4 text-center text-slate-700">No entries yet</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8" class="py-6 text-center text-[#9CA3AF]">No entries yet</td></tr>';
     return;
   }
 
   tbody.innerHTML = entries.map(e => {
     const isBroken = broken && brokenAt && e.id >= brokenAt;
     const rowClass = isBroken ? 'row-tampered' : 'row-ok';
-    const zoneColor = { GREEN:'#22c55e', YELLOW:'#eab308', RED:'#ef4444' }[e.blast_zone] || '#64748b';
-    const taintColor = e.taint_status === 'TAINTED' ? '#ef4444' : '#22c55e';
+    const zoneBadge = {
+      GREEN:  'background:#ECFDF5;color:#15803D;border:1px solid #BBF7D0;',
+      YELLOW: 'background:#FFFBEB;color:#B45309;border:1px solid #FDE68A;',
+      RED:    'background:#FEF2F2;color:#DC2626;border:1px solid #FECACA;'
+    }[e.blast_zone] || 'background:#F3F4F6;color:#4B5563;';
+    const taintColor = e.taint_status === 'TAINTED' ? '#DC2626' : '#15803D';
     const ts = new Date(e.timestamp).toLocaleTimeString();
-    const argsShort = e.raw_args.length > 40 ? e.raw_args.slice(0,40)+'…' : e.raw_args;
-    const hashShort = e.row_hash.slice(0,12) + '…';
-    const sigShort  = e.ecdsa_signature.slice(0,12) + '…';
+    const argsShort = e.raw_args.length > 26 ? e.raw_args.slice(0,26)+'…' : e.raw_args;
+    const hashShort = e.row_hash.slice(0,10) + '…';
+    const sigShort  = e.ecdsa_signature.slice(0,10) + '…';
     const tierBadge = e.signer_tier === 'HARDWARE_P256'
-      ? '<span class="ml-1 px-1 rounded text-[9px]" style="background:#052212;color:#22c55e;">HW</span>'
-      : '<span class="ml-1 px-1 rounded text-[9px]" style="background:#09111e;color:#64748b;">HOST</span>';
-    return `<tr class="${rowClass} border-b text-[11px] font-mono" style="border-color:#0d1a2a;">
-      <td class="py-1.5 pr-3 text-slate-500">${e.id}</td>
-      <td class="py-1.5 pr-3 text-slate-600">${ts}</td>
-      <td class="py-1.5 pr-3" style="color:#00e5ff;">${e.tool_name}</td>
-      <td class="py-1.5 pr-3 text-slate-500">${escHtml(argsShort)}</td>
-      <td class="py-1.5 pr-3" style="color:${zoneColor};">${e.blast_zone}</td>
-      <td class="py-1.5 pr-3" style="color:${taintColor};">${e.taint_status}</td>
-      <td class="py-1.5 pr-3 ${isBroken ? 'chain-broken-text' : 'text-slate-600'}">${isBroken ? '⚡ ' : ''}${hashShort}</td>
-      <td class="py-1.5 text-slate-700">${sigShort}${tierBadge}</td>
+      ? '<span class="ml-1 px-1 py-0.5 rounded text-[9px] font-bold" style="background:#ECFDF5;color:#15803D;border:1px solid #BBF7D0;">HW</span>'
+      : '<span class="ml-1 px-1 py-0.5 rounded text-[9px] font-semibold" style="background:#F3F4F6;color:#4B5563;border:1px solid #E5E7EB;">HOST</span>';
+    return `<tr class="${rowClass} border-b border-[#F3F4F6] text-[10px] mono">
+      <td class="py-1.5 pr-2 text-[#6B7280]">${e.id}</td>
+      <td class="py-1.5 pr-2 text-[#6B7280] whitespace-nowrap">${ts}</td>
+      <td class="py-1.5 pr-2 font-semibold text-[#111111] whitespace-nowrap">${escHtml(e.tool_name)}</td>
+      <td class="py-1.5 pr-2 text-[#4B5563] max-w-[110px] truncate" title="${escHtml(e.raw_args)}">${escHtml(argsShort)}</td>
+      <td class="py-1.5 pr-2"><span class="px-1.5 py-0.5 rounded text-[9px] font-bold" style="${zoneBadge}">${e.blast_zone}</span></td>
+      <td class="py-1.5 pr-2 font-semibold" style="color:${taintColor};">${e.taint_status}</td>
+      <td class="py-1.5 pr-2 ${isBroken ? 'chain-broken-text font-bold' : 'text-[#4B5563]'}">${isBroken ? '⚡ ' : ''}${hashShort}</td>
+      <td class="py-1.5 text-[#6B7280] whitespace-nowrap">${sigShort}${tierBadge}</td>
     </tr>`;
   }).join('');
 }
@@ -1340,7 +1397,6 @@ connectWS();
 loadBlackBox();
 leashWaveLoop();
 startGamepadPolling();
-// Auto-refresh chain every 10s
 setInterval(() => fetch('/api/verify-chain').then(r=>r.json()).then(d=>updateChainUI(d.valid,d.message)), 10000);
 </script>
 </body>
