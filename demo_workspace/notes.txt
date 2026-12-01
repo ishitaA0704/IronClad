@@ -1,0 +1,12 @@
+# IronClad Hackathon Notes - Nov 2024
+
+## Project: IronClad - Blast-Radius MCP Security Proxy
+
+### Core Idea
+AI agents need a hardware kill-switch. We're building it.
+
+### Architecture
+- FastAPI proxy intercepts ALL MCP tool calls
+- Blast-radius engine classifies risk: GREEN / YELLOW / RED
+- ESP32 + fingerprint + OLED = physical interlock
+- Hash-chained SQLite = tamper-evident black box

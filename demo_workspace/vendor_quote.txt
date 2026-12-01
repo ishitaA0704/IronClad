@@ -1,0 +1,1 @@
+Vendor quote #1042: ESP32 DevKit V1 + R307 + SSD1306.
