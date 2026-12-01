@@ -40,6 +40,9 @@ Exposed via `ironclad_mcp.py` (`stdio` JSON-RPC) to Claude Desktop, Cursor, VS C
 - `read_workspace_file`
 - `write_workspace_file`
 - `delete_workspace_file`
+- `list_windows_folder`
+- `read_windows_file`
+- `write_or_delete_windows_file`
 
 ## Quickstart & Commands
 ```bash
@@ -54,11 +57,11 @@ python scripts/install_hooks.py
 ```
 
 ## Recent wHACKiest Engineering Activity
-- `5ef1ecb` Merge branch 'main' of https://github.com/ishitaA0704/IronClad
-- `a000fff` fix: chatgpt integration
-- `0ab771d` scribble: update personalized README [skip ci]
-- `6de6307` Merge branch 'main' of https://github.com/ishitaA0704/IronClad
-- `fa20dc1` feat: Chatbot integration
-- `004f865` scribble: update personalized README [skip ci]
-- `6d4cd47` Merge pull request #5 from ishitaA0704/feature/brownic1
-- `63df430` Merge pull request #4 from ishitaA0704/feature/Sandeep
+- `358d018` Merge branch 'main' of https://github.com/ishitaA0704/IronClad
+- `0d00259` feat: add audit json export and mcp client configurator
+- `3037053` whack: add audit chain verifier, taint recovery, and security tests
+- `ffcf0cd` scribble: update personalized README [skip ci]
+- `de93977` whack: add native protected windows desktop folder tools
+- `4930441` scribble: update personalized README [skip ci]
+- `580c172` Merge branch 'main' of https://github.com/ishitaA0704/IronClad
+- `b399b35` unbreak: untrack runtime sqlite audit database

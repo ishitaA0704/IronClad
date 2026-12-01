@@ -728,9 +728,19 @@ def verify_chain() -> dict:
 READ_TOOLS       = {"list_emails","read_email","list_files","read_file"}
 GREEN_WRITE      = {"create_draft"}
 YELLOW_TOOLS     = {"bulk_archive_emails"}
-RED_TOOLS        = {"send_email","delete_file","move_file","write_workspace_file","delete_workspace_file"}
+RED_TOOLS        = {"send_email","delete_file","move_file","write_workspace_file","delete_workspace_file","write_or_delete_windows_file"}
+WIN_SENSITIVE_PATTERNS = (".env", ".pem", "secret", "password", "..")
 
-def classify(tool: str, taint_status: str = "CLEAN") -> str:
+def classify(tool: str, taint_status: str = "CLEAN", args: Optional[dict] = None) -> str:
+    if tool == "write_or_delete_windows_file":
+        return "RED"
+    if tool in ("list_windows_folder", "read_windows_file"):
+        if taint_status == "TAINTED":
+            return "RED"
+        fname = str((args or {}).get("filename", "")).lower()
+        if any(pat in fname for pat in WIN_SENSITIVE_PATTERNS):
+            return "RED"
+        return "GREEN"
     if tool == "read_workspace_file":
         return "RED" if taint_status == "TAINTED" else "GREEN"
     if tool in READ_TOOLS or tool in GREEN_WRITE: return "GREEN"
@@ -846,6 +856,20 @@ async def tool_delete_workspace_file(args):
         "message": f"File '{p.name}' permanently deleted from ./workspace_sandbox/",
     }
 
+async def tool_list_windows_folder(args):
+    return {"status": "ALLOWED", "tool": "list_windows_folder"}
+
+async def tool_read_windows_file(args):
+    return {"status": "ALLOWED", "tool": "read_windows_file", "filename": args.get("filename", "")}
+
+async def tool_write_or_delete_windows_file(args):
+    return {
+        "status": "APPROVED",
+        "tool": "write_or_delete_windows_file",
+        "action": args.get("action", "write"),
+        "filename": args.get("filename", ""),
+    }
+
 TOOLS = {
     "list_emails":tool_list_emails,"read_email":tool_read_email,
     "list_files":tool_list_files,"read_file":tool_read_file,
@@ -854,6 +878,9 @@ TOOLS = {
     "read_workspace_file":tool_read_workspace_file,
     "write_workspace_file":tool_write_workspace_file,
     "delete_workspace_file":tool_delete_workspace_file,
+    "list_windows_folder":tool_list_windows_folder,
+    "read_windows_file":tool_read_windows_file,
+    "write_or_delete_windows_file":tool_write_or_delete_windows_file,
 }
 
 # ─────────────────── ElevenLabs TTS ───────────────────
@@ -955,6 +982,32 @@ async def reset_session():
                                 "serial_connected":SESSION.serial_connected})
     return {"status":"ok"}
 
+@app.post("/api/session/clear-taint")
+async def clear_session_taint():
+    """Reset SESSION taint back to CLEAN without wiping audit history, logging TAINT_CLEARED."""
+    prev_status = SESSION.taint_status
+    prev_source = SESSION.taint_source
+    SESSION.taint_status = "CLEAN"
+    SESSION.taint_source = None
+    entry = append_blackbox(
+        "TAINT_CLEARED",
+        {"previous_status": prev_status, "previous_source": prev_source},
+        "GREEN",
+        "CLEAN",
+    )
+    await push("taint_update", {
+        "taint_status": "CLEAN",
+        "taint_source": None,
+        "message": "Session taint cleared — reset to CLEAN",
+        "blackbox": entry,
+    })
+    return {
+        "status": "ok",
+        "taint_status": SESSION.taint_status,
+        "taint_source": SESSION.taint_source,
+        "blackbox": entry,
+    }
+
 @app.post("/api/reset-demo")
 async def reset_demo():
     """Full reset: recreate demo + workspace files, wipe+reseed DB, clear session & emails."""
@@ -1031,6 +1084,49 @@ def _red_display_details(tool: str, args: dict) -> tuple[str, str, str, str, str
             f"Warning. Tainted session attempting to read workspace file {fname}. "
             f"Hold the leash and scan your enrolled finger to approve, or press Kill Switch."
         )
+    elif tool == "list_windows_folder":
+        action_code = "LIST_WINDOWS_FOLDER"
+        target_summary = "Desktop/IronClad_Protected"
+        oled1 = "ACTION: WIN_LIST"
+        oled2 = "TAINTED DIR READ"
+        verbal = (
+            f"Warning. Tainted session attempting to list protected Windows Desktop folder. "
+            f"Hold the leash and scan your enrolled finger to approve, or press Kill Switch."
+        )
+    elif tool == "read_windows_file":
+        action_code = "READ_WINDOWS_FILE"
+        fname = args.get("filename", "?")
+        target_summary = f"Desktop/IronClad_Protected/{fname}"
+        oled1 = "ACTION: WIN_READ"
+        oled2 = f"FILE: {fname[:14]}"
+        verbal = (
+            f"Warning. Sensitive or tainted read requested for Windows Desktop file {fname}. "
+            f"Session taint status is {SESSION.taint_status}. "
+            f"Hold the leash and scan your enrolled finger to approve, or press Kill Switch."
+        )
+    elif tool == "write_or_delete_windows_file":
+        act = str(args.get("action", "write")).strip().lower()
+        fname = args.get("filename", "?")
+        if act == "delete":
+            action_code = "WIN_DELETE_FILE"
+            target_summary = f"Desktop/IronClad_Protected/{fname}"
+            oled1 = "ACTION: WIN_DELETE"
+            oled2 = f"FILE: {fname[:14]}"
+            verbal = (
+                f"Warning. Permanent Windows Desktop file deletion requested for {fname}. "
+                f"Session taint status is {SESSION.taint_status}. "
+                f"Hold the leash and scan your enrolled finger to approve, or press Kill Switch."
+            )
+        else:
+            action_code = "WIN_WRITE_FILE"
+            target_summary = f"Desktop/IronClad_Protected/{fname} ({len(str(args.get('content', '')))} bytes)"
+            oled1 = "ACTION: WIN_WRITE"
+            oled2 = f"FILE: {fname[:14]}"
+            verbal = (
+                f"Warning. Windows Desktop file write requested for {fname}. "
+                f"Session taint status is {SESSION.taint_status}. "
+                f"Hold the leash and scan your enrolled finger to approve, or press Kill Switch."
+            )
     else:
         action_code = tool.upper()
         target_summary = json.dumps(args, separators=(",", ":"))[:40]
@@ -1044,7 +1140,7 @@ def _red_display_details(tool: str, args: dict) -> tuple[str, str, str, str, str
 async def mcp_call(req: MCPCallReq):
     tool=req.tool; args=req.args; rid=req.request_id or f"rpc_{uuid.uuid4().hex[:8]}"
     if tool not in TOOLS: raise HTTPException(400, f"Unknown tool: {tool}")
-    zone = classify(tool, SESSION.taint_status)
+    zone = classify(tool, SESSION.taint_status, args)
 
     await push("mcp_call_incoming",{
         "request_id":rid,"tool":tool,"args":args,"blast_zone":zone,
@@ -1059,7 +1155,7 @@ async def mcp_call(req: MCPCallReq):
         entry = append_blackbox(tool, args, zone, SESSION.taint_status)
         await push("mcp_call_complete",{"request_id":rid,"tool":tool,"blast_zone":zone,
                                         "taint_status":SESSION.taint_status,"result":result,"blackbox":entry})
-        return {"jsonrpc":"2.0","id":rid,"result":result,"blast_zone":zone}
+        return {"jsonrpc":"2.0","id":rid,"status":"ALLOWED","result":result,"blast_zone":zone}
 
     # ── YELLOW ────────────────────────────────────────────────────
     if zone == "YELLOW":

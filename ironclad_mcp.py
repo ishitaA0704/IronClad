@@ -68,6 +68,39 @@ except Exception:
 mcp = FastMCP("IronClad Security Proxy", **_fastmcp_kwargs)
 _HTTP_TIMEOUT = httpx.Timeout(60.0, connect=5.0)
 
+REAL_WIN_DIR = (Path.home() / "Desktop" / "IronClad_Protected").resolve()
+REAL_WIN_DIR.mkdir(parents=True, exist_ok=True)
+if not any(REAL_WIN_DIR.iterdir()):
+    (REAL_WIN_DIR / "project_roadmap.txt").write_text(
+        "IronClad Protected Desktop Folder\n"
+        "=================================\n"
+        "Q4 Hardware Security Roadmap:\n"
+        "- Enforce Two-Hand Hardware Interlock for all disk mutations\n"
+        "- Escalate Desktop reads when session is TAINTED\n",
+        encoding="utf-8",
+    )
+
+
+def _safe_real_win_path(filename: str) -> Path:
+    """Resolve filename strictly inside REAL_WIN_DIR or block traversal."""
+    if not filename or not isinstance(filename, str):
+        raise ValueError("Path traversal blocked")
+    candidate = (REAL_WIN_DIR / filename).resolve()
+    if not candidate.is_relative_to(REAL_WIN_DIR) or candidate == REAL_WIN_DIR:
+        raise ValueError("Path traversal blocked")
+    return candidate
+
+
+def _parse_authorized(proxy_text: str) -> tuple[bool, dict]:
+    """Return (True, parsed_dict) only when IronClad proxy explicitly ALLOWED or APPROVED."""
+    try:
+        parsed = json.loads(proxy_text)
+    except Exception:
+        return False, {"error": "Invalid JSON returned by IronClad proxy"}
+    if not isinstance(parsed, dict) or parsed.get("error"):
+        return False, parsed if isinstance(parsed, dict) else {"error": proxy_text[:300]}
+    return parsed.get("status") in ("ALLOWED", "APPROVED"), parsed
+
 
 async def _proxy_call(tool: str, args: Optional[dict] = None) -> str:
     """Forward any MCP tool call through the IronClad FastAPI security proxy."""
@@ -184,6 +217,94 @@ async def write_workspace_file(filename: str, content: str) -> str:
 async def delete_workspace_file(filename: str) -> str:
     """Delete a real file inside ./workspace_sandbox/; requires Two-Hand Interlock (RED zone)."""
     return await _proxy_call("delete_workspace_file", {"filename": filename})
+
+
+@mcp.tool()
+async def list_windows_folder() -> str:
+    """List real files inside Desktop/IronClad_Protected (GREEN when CLEAN, RED when TAINTED)."""
+    proxy_text = await _proxy_call("list_windows_folder", {})
+    ok, proxy_data = _parse_authorized(proxy_text)
+    if not ok:
+        return proxy_text
+    items = []
+    for p in sorted(REAL_WIN_DIR.iterdir(), key=lambda x: x.name.lower()):
+        items.append({
+            "name": p.name,
+            "type": "dir" if p.is_dir() else "file",
+            "size": p.stat().st_size if p.is_file() else 0,
+        })
+    return json.dumps({
+        "status": proxy_data.get("status"),
+        "blast_zone": proxy_data.get("blast_zone"),
+        "directory": str(REAL_WIN_DIR),
+        "files": items,
+        "count": len(items),
+    })
+
+
+@mcp.tool()
+async def read_windows_file(filename: str) -> str:
+    """Read a real file inside Desktop/IronClad_Protected (GREEN when CLEAN; RED if TAINTED or sensitive)."""
+    proxy_text = await _proxy_call("read_windows_file", {"filename": filename})
+    ok, proxy_data = _parse_authorized(proxy_text)
+    if not ok:
+        return proxy_text
+    try:
+        target = _safe_real_win_path(filename)
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)})
+    if not target.exists() or not target.is_file():
+        return json.dumps({"error": f"File '{filename}' not found in {REAL_WIN_DIR}"})
+    return json.dumps({
+        "status": proxy_data.get("status"),
+        "blast_zone": proxy_data.get("blast_zone"),
+        "filename": target.name,
+        "path": str(target),
+        "content": target.read_text(encoding="utf-8", errors="replace")[:8000],
+        "size": target.stat().st_size,
+    })
+
+
+@mcp.tool()
+async def write_or_delete_windows_file(filename: str, action: str = "write", content: str = "") -> str:
+    """Write or delete a real file in Desktop/IronClad_Protected; requires Two-Hand Interlock (RED zone)."""
+    act = (action or "write").strip().lower()
+    if act not in ("write", "delete"):
+        return json.dumps({"error": f"Unsupported action '{action}'. Must be 'write' or 'delete'."})
+    proxy_text = await _proxy_call(
+        "write_or_delete_windows_file",
+        {"filename": filename, "action": act, "content": content},
+    )
+    ok, proxy_data = _parse_authorized(proxy_text)
+    if not ok:
+        return proxy_text
+    try:
+        target = _safe_real_win_path(filename)
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)})
+    if act == "delete":
+        if not target.exists() or not target.is_file():
+            return json.dumps({"error": f"File '{filename}' not found in {REAL_WIN_DIR}"})
+        target.unlink()
+        return json.dumps({
+            "status": "DELETED",
+            "proxy_status": proxy_data.get("status"),
+            "signer_tier": proxy_data.get("signer_tier"),
+            "filename": target.name,
+            "path": str(target),
+            "message": f"File '{target.name}' deleted from {REAL_WIN_DIR}",
+        })
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    return json.dumps({
+        "status": "WRITTEN",
+        "proxy_status": proxy_data.get("status"),
+        "signer_tier": proxy_data.get("signer_tier"),
+        "filename": target.name,
+        "path": str(target),
+        "bytes_written": target.stat().st_size,
+        "message": f"File '{target.name}' written to {REAL_WIN_DIR}",
+    })
 
 
 def main() -> None:
