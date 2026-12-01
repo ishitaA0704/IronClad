@@ -38,8 +38,6 @@
 #define TAB_RX_DUMMY      21    // Unused RX pin for UART1 tablet output
 #define TAB_BAUD          115200
 
-// ESP32-C6 has no capacitive touch peripheral, so tactile mode is always active.
-// Kept configurable via MODE command for protocol parity with WROOM-32 builds.
 #define TACTILE_MODE      true
 static bool tactileMode = TACTILE_MODE;
 
@@ -71,7 +69,6 @@ static bool killLatched           = false;
 
 static String serialLineBuf       = "";
 
-// Active Red-Zone Challenge State (supports app.py hash/nonce and standalone id mode)
 static bool   signPending = false;
 static String reqId       = "";
 static String reqHashHex  = "";
@@ -90,7 +87,6 @@ static void tabBeginTx() {
 static void tabEndTx() {
   Serial1.flush();
   Serial1.end();
-  // Hold GPIO 20 HIGH (UART idle) before returning Serial1 to R307 so CP2102 sees no glitch
   pinMode(TAB_TX_PIN, OUTPUT);
   digitalWrite(TAB_TX_PIN, HIGH);
   Serial1.begin(R307_BAUD, SERIAL_8N1, R307_RX_PIN, R307_TX_PIN);
@@ -189,7 +185,6 @@ static bool initCryptoKeypair() {
     return false;
   }
 
-  // Export SubjectPublicKeyInfo DER (last 65 bytes = uncompressed point 04 || X || Y)
   uint8_t derBuf[128];
   int derLen = mbedtls_pk_write_pubkey_der(&pkCtx, derBuf, sizeof(derBuf));
   if (derLen < 65) {
@@ -230,13 +225,11 @@ static bool signDigestDerHex(const uint8_t digest[32], char* sigHexOut, size_t s
 static bool signChallenge(char* sigHexOut, size_t sigHexOutSize) {
   uint8_t digest[32];
 
-  // Preferred app.py mode: pre-hashed 32-byte SHA-256 challenge hex ("hash")
   if (reqHashHex.length() == 64) {
     if (!hexToBytes32(reqHashHex, digest)) return false;
     return signDigestDerHex(digest, sigHexOut, sigHexOutSize);
   }
 
-  // Fallback standalone mode: hash "id:action:target"
   String payload = reqId + ":" + reqAction + ":" + reqTarget;
   const mbedtls_md_info_t* mdInfo = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
   if (mdInfo == nullptr) return false;
@@ -248,7 +241,6 @@ static bool signChallenge(char* sigHexOut, size_t sigHexOutSize) {
 
 // ---------------- Hardware Input Helpers ----------------
 static inline bool isLeashHeld() {
-  // Tactile pushbutton on GPIO 2 (active LOW with INPUT_PULLUP)
   (void)tactileMode;
   return (digitalRead(LEASH_BTN_PIN) == LOW);
 }
@@ -324,7 +316,6 @@ static void sendSignApproved(const char* sigHex, uint16_t slot) {
   Serial.println(F("\"}"));
 }
 
-// Extract a JSON string value for a given key (e.g., "hash":"...")
 static String extractJsonString(const String& json, const char* key) {
   String pattern = "\"";
   pattern += key;
@@ -340,12 +331,11 @@ static String extractJsonString(const String& json, const char* key) {
       pos++;
     }
     if (pos >= (int)json.length() || json.charAt(pos) != ':') {
-      // Matched inside a string value rather than a JSON key; keep searching
       searchFrom = keyIdx + pattern.length();
       continue;
     }
 
-    pos++; // Skip ':'
+    pos++;
     while (pos < (int)json.length() && (json.charAt(pos) == ' ' || json.charAt(pos) == '\t')) {
       pos++;
     }
@@ -393,7 +383,7 @@ static void handleIncomingLine(String line) {
     ensureR307Ready();
     sendHello();
   } else if (msgType == "MODE") {
-    tactileMode = (line.indexOf("false") < 0); // ESP32-C6 always uses tactile pin
+    tactileMode = (line.indexOf("false") < 0);
     sendHello();
   } else if (msgType == "SIGN_REQ") {
     reqId      = extractJsonString(line, "id");
@@ -407,7 +397,6 @@ static void handleIncomingLine(String line) {
       tabShowChallenge(reqAction, reqTarget);
     }
   } else if (msgCmd == "oled_update") {
-    // Sync ESP32-C6 state & Lenovo Tab when dashboard triggers Reset Demo / Kill Switch / Vault Toggle
     String line1 = extractJsonString(line, "line1");
     String line2 = extractJsonString(line, "line2");
     if (line1 == "IRONCLAD READY") {
@@ -450,7 +439,6 @@ static void pollSerialCommands() {
   }
 }
 
-// Non-blocking R307 check; differentiates NOFINGER vs MATCH vs REJECTED
 static FingerCheckResult checkFingerprint(uint16_t* outSlot) {
   *outSlot = 99;
   ensureR307Ready();
@@ -488,7 +476,6 @@ void setup() {
   digitalWrite(TAB_TX_PIN, HIGH);
   delay(20);
 
-  // Show READY on tablet first, then hand Serial1 back to R307 and verify sensor
   tabShowReady();
   delay(600);
   finger.begin(R307_BAUD);
@@ -499,7 +486,6 @@ void setup() {
     if (!r307Ready) delay(150);
   }
 
-  // Generate on-chip ECDSA P-256 keypair (private key never leaves ESP32 RAM)
   if (!initCryptoKeypair()) {
     strcpy(pubkeyHex, "ERROR_KEYGEN");
   }
@@ -511,17 +497,14 @@ void setup() {
 void loop() {
   unsigned long now = millis();
 
-  // 1. Read incoming NDJSON commands from Python app.py --serial
   pollSerialCommands();
 
-  // 2. Stream Dead-Man's Leash state every 25ms uninterrupted (<50ms cutoff)
   bool leashHeld = isLeashHeld();
   if (now - lastLeashMs >= LEASH_INTERVAL_MS) {
     lastLeashMs = now;
     sendLeashTelemetry(leashHeld);
   }
 
-  // 3. Immediate Kill-Switch check (BOOT GPIO 9 or Tactile GPIO 3) — works in BOTH Red & Yellow zones
   bool killPressed = isKillPressed();
   if (!killPressed) {
     killLatched = false;
@@ -536,7 +519,6 @@ void loop() {
     }
   }
 
-  // 4. Two-Hand Interlock State Machine during Red-Zone SIGN_REQ
   if (signPending && leashHeld && (now - lastFingerMs >= FINGER_POLL_MS)) {
     lastFingerMs = now;
 
@@ -544,11 +526,9 @@ void loop() {
     FingerCheckResult res = checkFingerprint(&slot);
 
     if (res == FINGER_MATCH) {
-      // Re-verify leash is STILL held right after biometric match
       if (isLeashHeld() && !isKillPressed()) {
         char sigHex[MBEDTLS_ECDSA_MAX_LEN * 2 + 1];
         if (signChallenge(sigHex, sizeof(sigHex))) {
-          // Push a fresh LEASH held=true immediately before APPROVED so app.py never races
           sendLeashTelemetry(true);
           lastLeashMs = millis();
           sendSignApproved(sigHex, slot);

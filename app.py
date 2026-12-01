@@ -470,8 +470,8 @@ class SerialBridge:
             held = bool(message.get("held", False))
             touch_val = message.get("touch_val")
             SESSION.last_touch_val = touch_val
-            SESSION.leash_source = "esp32"
             if held:
+                SESSION.leash_source = "esp32"
                 SESSION.leash_held = True
                 SESSION.last_leash_ts = now
                 SESSION.leash_abort_event.clear()
@@ -481,14 +481,17 @@ class SerialBridge:
                         "held": True, "bpm": 90, "touch_val": touch_val, "source": "esp32"
                     })
             else:
-                was_held = SESSION.leash_held
-                SESSION.leash_held = False
-                SESSION.leash_abort_event.set()
-                if was_held:
-                    await push("leash_released", {
-                        "message": "Physical leash released — aborting bulk op",
-                        "touch_val": touch_val, "source": "esp32",
-                    })
+                # Do not let an idle ESP32 button overwrite an active Spacebar/UI leash
+                if SESSION.leash_source != "ws":
+                    SESSION.leash_source = "esp32"
+                    was_held = SESSION.leash_held
+                    SESSION.leash_held = False
+                    SESSION.leash_abort_event.set()
+                    if was_held:
+                        await push("leash_released", {
+                            "message": "Physical leash released — aborting bulk op",
+                            "touch_val": touch_val, "source": "esp32",
+                        })
                 elif touch_val is not None and (now - SESSION._last_touch_ui_ts >= 0.25):
                     SESSION._last_touch_ui_ts = now
                     await push("touch_telemetry", {"held": False, "touch_val": touch_val, "source": "esp32"})
