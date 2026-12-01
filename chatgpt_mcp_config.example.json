@@ -1,0 +1,21 @@
+{
+  "chatgpt_desktop_stdio": {
+    "mcpServers": {
+      "ironclad": {
+        "command": "python",
+        "args": [
+          "C:\\Users\\Admin\\Desktop\\HACKATHONS\\IronClad\\ironclad_mcp.py"
+        ],
+        "env": {
+          "IRONCLAD_URL": "http://127.0.0.1:8000"
+        }
+      }
+    }
+  },
+  "chatgpt_web_http": {
+    "start_proxy": "python app.py",
+    "start_mcp_http": "python ironclad_mcp.py --transport http --port 8001",
+    "local_endpoint": "http://127.0.0.1:8001/mcp",
+    "tunnel_example": "ngrok http 8001 -> https://<your-ngrok-domain>/mcp"
+  }
+}

@@ -1,10 +1,10 @@
-"""MCP stdio adapter for Claude Desktop and Cursor.
+"""MCP dual-transport adapter for ChatGPT Desktop/Web, VS Code Agent Mode, Claude Desktop, and Cursor.
 
-Run `python app.py` first, then point an MCP client at this script. The
-adapter routes every tool request through IronClad's HTTP proxy (`/mcp/call`),
-keeping the dashboard, taint tracker, hardware interlock, and Black Box in
-the execution path.
+Run `python app.py` first, then run this adapter in either:
+  - stdio mode (default): `python ironclad_mcp.py`
+  - HTTP mode (for ChatGPT Web / tunnels): `python ironclad_mcp.py --transport http --port 8001`
 """
+import argparse
 import json
 import os
 from typing import Optional
@@ -108,5 +108,36 @@ async def delete_workspace_file(filename: str) -> str:
     return await _proxy_call("delete_workspace_file", {"filename": filename})
 
 
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="IronClad MCP adapter (supports stdio and streamable HTTP transports)."
+    )
+    parser.add_argument(
+        "--transport",
+        choices=["stdio", "http", "streamable-http"],
+        default="stdio",
+        help="MCP transport mode: 'stdio' (default) or 'http' for ChatGPT Web / tunnels.",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8001,
+        help="Port for HTTP MCP transport (default: 8001).",
+    )
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Bind host for HTTP MCP transport (default: 127.0.0.1).",
+    )
+    args = parser.parse_args()
+
+    if args.transport in ("http", "streamable-http"):
+        mcp.settings.host = args.host
+        mcp.settings.port = args.port
+        mcp.run(transport="streamable-http")
+    else:
+        mcp.run(transport="stdio")
+
+
 if __name__ == "__main__":
-    mcp.run(transport="stdio")
+    main()

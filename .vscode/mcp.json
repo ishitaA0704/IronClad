@@ -1,0 +1,14 @@
+{
+  "servers": {
+    "ironclad": {
+      "type": "stdio",
+      "command": "python",
+      "args": [
+        "${workspaceFolder}/ironclad_mcp.py"
+      ],
+      "env": {
+        "IRONCLAD_URL": "http://127.0.0.1:8000"
+      }
+    }
+  }
+}

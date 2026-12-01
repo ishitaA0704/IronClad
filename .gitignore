@@ -1,6 +1,9 @@
-.env
-ironclad_enclave_key.pem
-tts_cache/
 __pycache__/
-
+*.pyc
+.env
 *.pem
+tts_cache/
+ironclad_blackbox.db
+ironclad_blackbox.db-journal
+workspace_sandbox/audit_test.txt
+workspace_sandbox/status.txt
