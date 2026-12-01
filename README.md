@@ -54,6 +54,7 @@ python scripts/install_hooks.py
 ```
 
 ## Recent wHACKiest Engineering Activity
+- `2d9e753` brownie challenge 1 \
 - `f6f324b` Merge pull request #2 from ishitaA0704/feature/Sandeep
 - `7e68c14` Further progress in hardware
 - `3dc01c6` Merge branch 'main' of https://github.com/ishitaA0704/IronClad
@@ -61,4 +62,3 @@ python scripts/install_hooks.py
 - `65d3eff` Merge pull request #1 from ishitaA0704/feature/Sandeep
 - `15a621d` Setting up Fingerprint sensor
 - `d93975f` feat: implementing intial software plan
-- `516ca0b` software plan added
