@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
+<title>IronClad — External WYSIWYS OLED Display</title>
+<style>
+  :root {
+    --bg: #020408;
+    --panel: #070d16;
+    --cyan: #00e5ff;
+    --cyan-dim: #00bcd4;
+    --green: #22c55e;
+    --yellow: #eab308;
+    --red: #ef4444;
+    --border: #102a3a;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%;
+    background: var(--bg);
+    color: #e2e8f0;
+    font-family: 'JetBrains Mono', 'Share Tech Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    overflow: hidden;
+  }
+  .shell {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    width: 100vw;
+    height: 100vh;
+    padding: clamp(16px, 3vw, 36px);
+    border: 4px solid var(--border);
+    transition: border-color 0.2s, background-color 0.2s, box-shadow 0.2s;
+  }
+  .shell.state-red {
+    border-color: var(--red);
+    background: radial-gradient(circle at center, #1b0404 0%, #050204 70%);
+    box-shadow: inset 0 0 60px rgba(239, 68, 68, 0.28);
+    animation: red-border 0.8s infinite;
+  }
+  .shell.state-yellow {
+    border-color: var(--yellow);
+    box-shadow: inset 0 0 40px rgba(234, 179, 8, 0.16);
+  }
+  .shell.state-green {
+    border-color: #0e3a4a;
+    box-shadow: inset 0 0 40px rgba(0, 229, 255, 0.08);
+  }
+  @keyframes red-border {
+    0%, 100% { border-color: #ef4444; }
+    50% { border-color: #7f1d1d; }
+  }
+  .topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    border-bottom: 1px solid #132535;
+    padding-bottom: 14px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 800;
+    letter-spacing: 0.12em;
+    font-size: clamp(14px, 2vw, 20px);
+    color: var(--cyan);
+  }
+  .pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+  }
+  .pill {
+    padding: 6px 14px;
+    border-radius: 999px;
+    font-size: clamp(11px, 1.4vw, 14px);
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    border: 1px solid #1e293b;
+    background: #0a1320;
+    color: #94a3b8;
+  }
+  .pill-ok { border-color: #15532e; background: #052212; color: var(--green); }
+  .pill-warn { border-color: #713f12; background: #1c1402; color: var(--yellow); }
+  .pill-danger { border-color: #7f1d1d; background: #1a0404; color: var(--red); }
+  .pill-cyan { border-color: #0e4a5a; background: #041922; color: var(--cyan); }
+
+  .screen {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    text-align: center;
+    gap: clamp(14px, 2.5vh, 28px);
+    padding: 20px;
+  }
+  .mode-tag {
+    font-size: clamp(12px, 1.8vw, 18px);
+    font-weight: 800;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    color: var(--cyan-dim);
+  }
+  .line1 {
+    font-size: clamp(28px, 6vw, 68px);
+    font-weight: 900;
+    letter-spacing: 0.06em;
+    line-height: 1.1;
+    color: var(--cyan);
+    text-shadow: 0 0 18px rgba(0, 229, 255, 0.55);
+    word-break: break-word;
+  }
+  .state-red .line1 {
+    color: #fca5a5;
+    text-shadow: 0 0 24px rgba(239, 68, 68, 0.8);
+  }
+  .state-yellow .line1 {
+    color: #fde047;
+    text-shadow: 0 0 18px rgba(234, 179, 8, 0.65);
+  }
+  .line2 {
+    font-size: clamp(22px, 4.5vw, 52px);
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    line-height: 1.2;
+    color: #bae6fd;
+    word-break: break-word;
+    max-width: 92vw;
+  }
+  .state-red .line2 {
+    color: #ffffff;
+    background: rgba(127, 29, 29, 0.45);
+    border: 2px solid rgba(239, 68, 68, 0.65);
+    border-radius: 12px;
+    padding: 12px 24px;
+  }
+  .meta-box {
+    display: none;
+    flex-direction: column;
+    gap: 8px;
+    max-width: 820px;
+    width: 100%;
+    background: rgba(10, 14, 22, 0.85);
+    border: 1px solid #3f1414;
+    border-radius: 10px;
+    padding: 14px 20px;
+    font-size: clamp(12px, 1.5vw, 15px);
+    color: #cbd5e1;
+  }
+  .meta-box.visible { display: flex; }
+  .hash-line {
+    font-size: clamp(10px, 1.2vw, 13px);
+    color: #38bdf8;
+    word-break: break-all;
+  }
+  .prompt-bar {
+    font-size: clamp(13px, 1.8vw, 19px);
+    font-weight: 700;
+    color: #fde047;
+    letter-spacing: 0.05em;
+  }
+
+  .footer {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    border-top: 1px solid #132535;
+    padding-top: 12px;
+    font-size: clamp(11px, 1.3vw, 14px);
+    color: #64748b;
+  }
+</style>
+</head>
+<body>
+<div id="shell" class="shell state-green">
+  <header class="topbar">
+    <div class="brand">
+      <span>IRONCLAD</span>
+      <span style="color:#475569;font-weight:500;">WYSIWYS EXTERNAL DISPLAY</span>
+    </div>
+    <div class="pills">
+      <div id="tier-pill" class="pill pill-cyan">TIER 2 — HOST PASSKEY / VIRTUAL TWIN</div>
+      <div id="taint-pill" class="pill pill-ok">SESSION: CLEAN</div>
+      <div id="ws-pill" class="pill">CONNECTING…</div>
+    </div>
+  </header>
+
+  <main class="screen">
+    <div id="mode-tag" class="mode-tag">HARDWARE SIGNING DISPLAY</div>
+    <div id="oled-l1" class="line1">IRONCLAD READY</div>
+    <div id="oled-l2" class="line2">ZERO TOUCH MODE</div>
+
+    <div id="meta-box" class="meta-box">
+      <div><strong>TAINT:</strong> <span id="meta-taint">—</span> &nbsp;|&nbsp; <strong>SOURCE:</strong> <span id="meta-source">none</span></div>
+      <div class="hash-line">SHA-256 CHALLENGE: <span id="meta-hash">—</span></div>
+      <div class="prompt-bar">HOLD LEASH + SCAN ENROLLED FINGER TO APPROVE &nbsp;|&nbsp; PRESS KILL SWITCH TO ABORT</div>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div>WHAT YOU SEE IS WHAT YOU SIGN</div>
+    <div id="footer-detail">Listening on /ws</div>
+  </footer>
+</div>
+
+<script>
+let ws = null;
+let pendingRedState = null;
+let flashTimer = null;
+
+function setShellState(kind) {
+  const shell = document.getElementById('shell');
+  shell.classList.remove('state-green', 'state-yellow', 'state-red');
+  if (kind === 'red' || kind === 'red_strobe') shell.classList.add('state-red');
+  else if (kind === 'yellow') shell.classList.add('state-yellow');
+  else shell.classList.add('state-green');
+}
+
+function updateTierPill(tier, connected) {
+  const el = document.getElementById('tier-pill');
+  if (!tier) return;
+  el.textContent = tier;
+  if (tier.includes('TIER 3')) el.className = 'pill pill-danger';
+  else if (connected || tier.includes('TIER 1')) el.className = 'pill pill-ok';
+  else el.className = 'pill pill-cyan';
+}
+
+function updateTaintPill(status, source) {
+  const el = document.getElementById('taint-pill');
+  if (status === 'TAINTED') {
+    el.className = 'pill pill-danger';
+    el.textContent = source ? `TAINTED: ${source}` : 'SESSION: TAINTED';
+  } else {
+    el.className = 'pill pill-ok';
+    el.textContent = 'SESSION: CLEAN';
+  }
+}
+
+function renderIdle() {
+  clearTimeout(flashTimer);
+  pendingRedState = null;
+  setShellState('green');
+  document.getElementById('mode-tag').textContent = 'HARDWARE SIGNING DISPLAY';
+  document.getElementById('oled-l1').textContent = 'IRONCLAD READY';
+  document.getElementById('oled-l2').textContent = 'ZERO TOUCH MODE';
+  document.getElementById('meta-box').classList.remove('visible');
+}
+
+function renderFrozen(state) {
+  clearTimeout(flashTimer);
+  pendingRedState = state;
+  setShellState('red');
+  document.getElementById('mode-tag').textContent = 'RED ZONE — VERIFY BEFORE SIGNING';
+  document.getElementById('oled-l1').textContent = state.line1 || 'ACTION: HIGH_RISK';
+  document.getElementById('oled-l2').textContent = state.line2 || 'TARGET: UNKNOWN';
+  document.getElementById('meta-taint').textContent = state.taint_status || 'CLEAN';
+  document.getElementById('meta-source').textContent = state.taint_source || 'none (destructive op)';
+  document.getElementById('meta-hash').textContent = state.challenge_hash || '—';
+  document.getElementById('meta-box').classList.add('visible');
+}
+
+function flashRejection(line1, line2) {
+  clearTimeout(flashTimer);
+  setShellState('red');
+  document.getElementById('mode-tag').textContent = 'ACCESS DENIED';
+  document.getElementById('oled-l1').textContent = line1 || 'BIOMETRIC REJECTED';
+  document.getElementById('oled-l2').textContent = line2 || 'UNAUTHORIZED FINGER';
+  flashTimer = setTimeout(() => {
+    if (pendingRedState) {
+      renderFrozen(pendingRedState);
+    } else {
+      renderIdle();
+    }
+  }, 2000);
+}
+
+function connectWS() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  ws = new WebSocket(`${proto}//${location.host}/ws`);
+  const wsPill = document.getElementById('ws-pill');
+
+  ws.onopen = () => {
+    wsPill.className = 'pill pill-ok';
+    wsPill.textContent = 'LIVE';
+    ws.send('ping');
+  };
+
+  ws.onclose = () => {
+    wsPill.className = 'pill pill-danger';
+    wsPill.textContent = 'RECONNECTING…';
+    setTimeout(connectWS, 1500);
+  };
+
+  ws.onerror = () => ws.close();
+
+  ws.onmessage = (e) => {
+    let msg;
+    try { msg = JSON.parse(e.data); } catch { return; }
+    const { type, payload } = msg;
+
+    switch (type) {
+      case 'connected':
+      case 'session_reset':
+        updateTaintPill(payload.taint_status, payload.taint_source);
+        updateTierPill(payload.hardware_tier, payload.serial_connected);
+        if (payload.pending_freeze) renderFrozen(payload.pending_freeze);
+        else renderIdle();
+        break;
+
+      case 'hardware_status':
+        updateTierPill(payload.tier, payload.connected);
+        if (payload.message) document.getElementById('footer-detail').textContent = payload.message;
+        break;
+
+      case 'taint_update':
+        updateTaintPill(payload.taint_status, payload.taint_source);
+        break;
+
+      case 'red_zone_freeze': {
+        const target = payload.oled_line2 || payload.args?.to || payload.args?.filename || 'UNKNOWN';
+        renderFrozen({
+          line1: payload.oled_line1 || `ACTION: ${String(payload.tool || '').toUpperCase()}`,
+          line2: target,
+          taint_status: payload.taint_status,
+          taint_source: payload.taint_source,
+          challenge_hash: payload.challenge_hash,
+        });
+        break;
+      }
+
+      case 'biometric_rejected':
+        flashRejection('BIOMETRIC REJECTED', 'UNAUTHORIZED FINGER');
+        break;
+
+      case 'interlock_failed':
+        flashRejection('INTERLOCK FAILED', 'HOLD LEASH WHILE SCANNING');
+        break;
+
+      case 'security_alert':
+        flashRejection('SIGNATURE INVALID', payload.message || 'HARDWARE VERIFICATION FAILED');
+        break;
+
+      case 'oled_update':
+        if (payload.line1 === 'BIOMETRIC' && payload.line2 === 'REJECTED') {
+          flashRejection('BIOMETRIC REJECTED', 'UNAUTHORIZED FINGER');
+        } else if (payload.line1 === 'INTERLOCK' && payload.line2 === 'FAILED') {
+          flashRejection('INTERLOCK FAILED', 'HOLD LEASH WHILE SCANNING');
+        } else if (!pendingRedState || payload.line1 === 'APPROVED' || payload.line1 === 'KILL SWITCH' || payload.line1 === 'IRONCLAD READY' || payload.line1 === 'USB VAULT') {
+          clearTimeout(flashTimer);
+          setShellState(payload.led || 'green');
+          document.getElementById('oled-l1').textContent = payload.line1 || 'IRONCLAD';
+          document.getElementById('oled-l2').textContent = payload.line2 || '';
+          if (payload.line1 === 'IRONCLAD READY') {
+            document.getElementById('mode-tag').textContent = 'HARDWARE SIGNING DISPLAY';
+            document.getElementById('meta-box').classList.remove('visible');
+          }
+        }
+        break;
+
+      case 'mcp_call_complete':
+        if (payload.blast_zone === 'RED') {
+          pendingRedState = null;
+          document.getElementById('meta-box').classList.remove('visible');
+          setShellState('green');
+          document.getElementById('mode-tag').textContent = 'EXECUTION APPROVED';
+          document.getElementById('oled-l1').textContent = 'APPROVED & SIGNED';
+          document.getElementById('oled-l2').textContent = payload.tool || '';
+          flashTimer = setTimeout(() => { if (!pendingRedState) renderIdle(); }, 2500);
+        }
+        break;
+
+      case 'kill_switch_activated':
+        clearTimeout(flashTimer);
+        pendingRedState = null;
+        setShellState('red');
+        document.getElementById('mode-tag').textContent = 'EMERGENCY HALT';
+        document.getElementById('oled-l1').textContent = 'KILL SWITCH';
+        document.getElementById('oled-l2').textContent = 'ABORTED';
+        document.getElementById('meta-box').classList.remove('visible');
+        flashTimer = setTimeout(() => { if (!pendingRedState) renderIdle(); }, 2500);
+        break;
+
+      case 'vault_toggle':
+        if (payload.hardware_tier) updateTierPill(payload.hardware_tier, false);
+        if (!payload.vault_connected) {
+          pendingRedState = null;
+          document.getElementById('meta-box').classList.remove('visible');
+          setShellState('red');
+          document.getElementById('mode-tag').textContent = 'FAIL-CLOSED LOCK';
+          document.getElementById('oled-l1').textContent = 'VAULT ABSENT';
+          document.getElementById('oled-l2').textContent = 'RED OPS BLOCKED';
+        }
+        break;
+
+      case 'demo_reset':
+        updateTaintPill('CLEAN', null);
+        updateTierPill(payload.hardware_tier, payload.serial_connected);
+        renderIdle();
+        break;
+    }
+  };
+}
+
+connectWS();
+</script>
+</body>
+</html>

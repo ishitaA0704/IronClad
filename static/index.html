@@ -150,6 +150,12 @@
   <!-- Right: status + reset -->
   <div class="flex items-center gap-2">
     <div class="text-xs text-slate-600 font-mono hidden sm:block" id="ws-status">⚫ connecting…</div>
+    <a href="/oled" target="_blank"
+       class="px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-all hover:brightness-125"
+       style="background:#041922;border-color:#0e4a5a;color:#00e5ff;"
+       title="Open full-screen external WYSIWYS OLED view (for Lenovo tablet or second screen)">
+      📺 /oled
+    </a>
     <button id="btn-reset-demo" onclick="resetDemo()"
             class="px-3 py-1.5 text-xs font-semibold rounded-lg border transition-all hover:brightness-125"
             style="background:#09111e;border-color:#1e2a3a;color:#64748b;">
@@ -504,12 +510,14 @@ function connectWS() {
       case 'bulk_progress':      onBulkProgress(payload); break;
       case 'leash_released':     onLeashReleased(payload); break;
       case 'leash_pulse':        onLeashPulse(payload); break;
+      case 'touch_telemetry':    onTouchTelemetry(payload); break;
       case 'leash_required':     onLeashRequired(payload); break;
       case 'kill_switch_activated': onKillSwitch(payload); break;
       case 'biometric_rejected': onBiometricRejected(payload); break;
       case 'biometric_ok':       onBiometricOk(payload); break;
       case 'interlock_approved': onInterlockApproved(payload); break;
       case 'interlock_failed':   onInterlockFailed(payload); break;
+      case 'security_alert':     onSecurityAlert(payload); break;
       case 'vault_toggle':       onVaultToggle(payload); break;
       case 'hardware_status':    onHardwareStatus(payload); break;
       case 'hardware_event':     onHardwareEvent(payload); break;
@@ -666,6 +674,14 @@ function onConnected(payload) {
     updateVaultUI(vaultConnected);
   }
   if (payload.hardware_tier) updateHardwareTier(payload.hardware_tier, payload.serial_connected);
+  if (payload.last_touch_val !== undefined && payload.last_touch_val !== null) {
+    document.getElementById('heartbeat-counter').textContent = `BPM: — | TOUCH: ${payload.last_touch_val}`;
+  }
+  if (payload.pending_freeze) {
+    lastFrozenOled = { line1: payload.pending_freeze.line1, line2: payload.pending_freeze.line2 };
+    setOLED(payload.pending_freeze.line1, payload.pending_freeze.line2);
+    setLED('red_strobe');
+  }
 }
 
 function onTaintUpdate(payload) {
@@ -683,7 +699,7 @@ function onRedZoneFreeze(payload) {
   panel.classList.remove('hidden');
   document.getElementById('fp-tool').textContent = payload.tool;
   document.getElementById('fp-taint').textContent = payload.taint_status || 'CLEAN';
-  const target = payload.args.to || payload.args.filename || JSON.stringify(payload.args).slice(0,40);
+  const target = payload.target || payload.args.to || payload.args.filename || JSON.stringify(payload.args).slice(0,40);
   document.getElementById('fp-target').textContent = target;
   document.getElementById('fp-source').textContent = payload.taint_source || 'none (destructive op)';
   document.getElementById('fp-hash').textContent = payload.challenge_hash;
@@ -746,8 +762,15 @@ function onLeashReleased(payload) {
 }
 
 function onLeashPulse(payload) {
-  document.getElementById('heartbeat-counter').textContent = `BPM: ${payload.bpm || '—'}`;
+  const touchSuffix = payload.touch_val !== undefined && payload.touch_val !== null ? ` | TOUCH: ${payload.touch_val}` : '';
+  document.getElementById('heartbeat-counter').textContent = `BPM: ${payload.bpm || '—'}${touchSuffix}`;
   animateLeashWave();
+}
+
+function onTouchTelemetry(payload) {
+  if (payload.touch_val !== undefined && payload.touch_val !== null) {
+    document.getElementById('heartbeat-counter').textContent = `BPM: — | TOUCH: ${payload.touch_val}`;
+  }
 }
 
 function onLeashRequired(payload) {
@@ -767,7 +790,13 @@ function onKillSwitch(payload) {
 }
 
 function onBiometricRejected(payload) {
-  addMCPLog({ type: 'bio', text: '✋ BIOMETRIC REJECTED — UNAUTHORIZED FINGER', zone: 'RED', ts: new Date().toISOString() });
+  addMCPLog({ type: 'bio', text: `✋ ${payload.message || 'BIOMETRIC REJECTED — UNAUTHORIZED FINGER'}`, zone: 'RED', ts: new Date().toISOString() });
+  if (payload.pending_red && payload.pending_oled) {
+    setTimeout(() => {
+      setOLED(payload.pending_oled.line1, payload.pending_oled.line2);
+      setLED('red_strobe');
+    }, 2000);
+  }
 }
 
 function onBiometricOk(payload) {
@@ -778,7 +807,7 @@ function onInterlockApproved(payload) {
   lastFrozenOled = null;
   addMCPLog({
     type: 'approved', tool: payload.tool, zone: 'RED',
-    text: `✅ Two-Hand Interlock APPROVED`,
+    text: `✅ Two-Hand Interlock APPROVED (${payload.signer_tier || 'P-256'})`,
     detail: `Challenge: ${payload.challenge_hash.slice(0,16)}… | Sig: ${payload.signature.slice(0,16)}…`,
     ts: new Date().toISOString()
   });
@@ -795,6 +824,18 @@ function onInterlockFailed(payload) {
         setLED('red_strobe');
       }
     }, 1800);
+  }
+}
+
+function onSecurityAlert(payload) {
+  addMCPLog({ type: 'warn', text: `🚨 ${payload.message || 'SECURITY ALERT'}`, zone: 'RED', ts: new Date().toISOString() });
+  if (lastFrozenOled) {
+    setTimeout(() => {
+      if (lastFrozenOled) {
+        setOLED(lastFrozenOled.line1, lastFrozenOled.line2);
+        setLED('red_strobe');
+      }
+    }, 2000);
   }
 }
 
@@ -1246,6 +1287,9 @@ async function loadBlackBox() {
     const argsShort = e.raw_args.length > 40 ? e.raw_args.slice(0,40)+'…' : e.raw_args;
     const hashShort = e.row_hash.slice(0,12) + '…';
     const sigShort  = e.ecdsa_signature.slice(0,12) + '…';
+    const tierBadge = e.signer_tier === 'HARDWARE_P256'
+      ? '<span class="ml-1 px-1 rounded text-[9px]" style="background:#052212;color:#22c55e;">HW</span>'
+      : '<span class="ml-1 px-1 rounded text-[9px]" style="background:#09111e;color:#64748b;">HOST</span>';
     return `<tr class="${rowClass} border-b text-[11px] font-mono" style="border-color:#0d1a2a;">
       <td class="py-1.5 pr-3 text-slate-500">${e.id}</td>
       <td class="py-1.5 pr-3 text-slate-600">${ts}</td>
@@ -1254,7 +1298,7 @@ async function loadBlackBox() {
       <td class="py-1.5 pr-3" style="color:${zoneColor};">${e.blast_zone}</td>
       <td class="py-1.5 pr-3" style="color:${taintColor};">${e.taint_status}</td>
       <td class="py-1.5 pr-3 ${isBroken ? 'chain-broken-text' : 'text-slate-600'}">${isBroken ? '⚡ ' : ''}${hashShort}</td>
-      <td class="py-1.5 text-slate-700">${sigShort}</td>
+      <td class="py-1.5 text-slate-700">${sigShort}${tierBadge}</td>
     </tr>`;
   }).join('');
 }

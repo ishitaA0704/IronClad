@@ -2,3 +2,5 @@
 ironclad_enclave_key.pem
 tts_cache/
 __pycache__/
+
+*.pem

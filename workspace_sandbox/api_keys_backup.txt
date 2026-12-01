@@ -1,0 +1,3 @@
+# Sandbox Credential Reference (Non-Production)
+SERVICE=ironclad-staging
+TOKEN=demo_placeholder_not_a_real_secret

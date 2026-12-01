@@ -67,17 +67,20 @@ GEMINI_API_KEY=...
 ```
 
 ### 3. Run
+
+#### Software-Only Mode (No Hardware Required — Tier 2 Fallback)
 ```powershell
 python app.py
 ```
-Open **http://localhost:8000** in your browser.
+- Main Dashboard: **http://localhost:8000**
+- External Lenovo Tablet / Second-Window WYSIWYS OLED View: **http://localhost:8000/oled** (or `http://<laptop-ip>:8000/oled` over local Wi-Fi/hotspot)
+- Use `Spacebar` (or the on-screen **HOLD LEASH PAD**) + the Virtual Twin fingerprint/kill-switch controls.
 
-For the real ESP32/R307 wallet, use `python app.py --serial`. The serial
-bridge scans compatible ESP32/CP210x/CH340 COM ports at 115200 baud, reads the
-firmware's NDJSON events without blocking FastAPI, and automatically changes
-the dashboard to **Tier 2 — Host Passkey / Virtual Twin** if no board is
-present or it is unplugged. Set `IRONCLAD_SERIAL_PORT=COM5` to select a port
-explicitly (or `IRONCLAD_SERIAL=1` to enable the bridge without the flag).
+#### Hardware Mode (ESP32-WROOM-32 + R307 + Foil Pad / Tactile Rig — Tier 1)
+```powershell
+python app.py --serial
+```
+The serial bridge scans compatible ESP32/CP210x/CH340 COM ports at `115200` baud, ingests `HELLO`, `LEASH` (`20–30 ms` stream + `120 ms` watchdog), and `SIGN_RES` (on-chip ECDSA P-256 verification), emits `SIGN_REQ` on RED-zone freezes, and automatically drops back to **Tier 2 — Host Passkey / Virtual Twin** if no board is present or if unplugged mid-session. Set `IRONCLAD_SERIAL_PORT=COMx` (check Device Manager; avoid Bluetooth COM ports) to select a port explicitly.
 
 ### Stage environment
 
@@ -162,11 +165,14 @@ fallbacks.
 ## Connect an MCP client (Claude Desktop or Cursor)
 
 Start the proxy first with `python app.py`. It exposes HTTP discovery at
-`GET /mcp/tools` and protected calls at `POST /mcp/call`. For live MCP stdio
-clients (Claude Desktop or Cursor), `ironclad_mcp.py` exposes all IronClad
-tools (`list_emails`, `read_email`, `list_files`, `read_file`, `create_draft`,
-`bulk_archive_emails`, `send_email`, `delete_file`, plus `ironclad_call`) and
-forwards every request through that same policy path.
+`GET /mcp/tools`, the external WYSIWYS display at `GET /oled`, and protected calls
+at `POST /mcp/call`. For live MCP stdio clients (Claude Desktop or Cursor),
+`ironclad_mcp.py` exposes all IronClad tools—both the seeded demo inbox/files
+(`list_emails`, `read_email`, `list_files`, `read_file`, `create_draft`,
+`bulk_archive_emails`, `send_email`, `delete_file`) and real disk operations
+inside `./workspace_sandbox/` (`read_workspace_file`, `write_workspace_file`,
+`delete_workspace_file`), plus `ironclad_call`—forwarding every call through
+the same policy and hardware-interlock path.
 
 ### Claude Desktop (`%APPDATA%\Claude\claude_desktop_config.json`)
 ```json
@@ -205,6 +211,9 @@ Reading `email_006` flips the session to `TAINTED`; the agent's subsequent `send
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
+| `/` | GET | Main IronClad dashboard |
+| `/oled` | GET | Full-screen Lenovo tablet external WYSIWYS OLED view |
+| `/mcp/tools` | GET | Discover available MCP tools and blast zones |
 | `/mcp/call` | POST | Main MCP tool proxy |
 | `/api/session` | GET | Current taint & vault state |
 | `/api/reset-demo` | POST | Full reset (files + DB + session) |
@@ -245,12 +254,17 @@ IronClad/
 ├── .env                       # API keys (gitignore this!)
 ├── ironclad_blackbox.db       # Auto-created SQLite Black Box
 ├── tts_cache/                 # ElevenLabs .mp3 cache (by text hash)
-├── demo_files/                # Sandboxed file system (auto-restored on reset)
+├── demo_files/                # Demo sandbox (auto-restored on reset)
 │   ├── passwords.pdf
 │   ├── hackathon_budget.xlsx
 │   └── notes.txt
+├── workspace_sandbox/         # Real-execution MCP workspace (auto-seeded & restored on reset)
+│   ├── sprint_notes.md
+│   ├── api_keys_backup.txt
+│   └── deployment_plan.md
 ├── static/
-│   └── index.html             # Single-file dashboard (Tailwind CDN)
+│   ├── index.html             # Single-file dashboard (Tailwind CDN)
+│   └── oled.html              # Full-screen external WYSIWYS OLED view (/oled)
 └── firmware/
     └── ironclad_esp32.ino     # Arduino C++ firmware stub
 ```

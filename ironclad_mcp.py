@@ -90,5 +90,23 @@ async def delete_file(filename: str) -> str:
     return await _proxy_call("delete_file", {"filename": filename})
 
 
+@mcp.tool()
+async def read_workspace_file(filename: str) -> str:
+    """Read a real file inside ./workspace_sandbox/ (GREEN when CLEAN, RED when TAINTED)."""
+    return await _proxy_call("read_workspace_file", {"filename": filename})
+
+
+@mcp.tool()
+async def write_workspace_file(filename: str, content: str) -> str:
+    """Write a real file inside ./workspace_sandbox/; requires Two-Hand Interlock (RED zone)."""
+    return await _proxy_call("write_workspace_file", {"filename": filename, "content": content})
+
+
+@mcp.tool()
+async def delete_workspace_file(filename: str) -> str:
+    """Delete a real file inside ./workspace_sandbox/; requires Two-Hand Interlock (RED zone)."""
+    return await _proxy_call("delete_workspace_file", {"filename": filename})
+
+
 if __name__ == "__main__":
     mcp.run(transport="stdio")

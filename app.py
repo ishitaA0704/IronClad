@@ -22,7 +22,7 @@ from typing import Optional
 
 import httpx
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, utils
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -39,11 +39,12 @@ ELEVENLABS_API_KEY  = os.getenv("ELEVENLABS_API_KEY", "")
 ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "21m00Tcm4TlvDq8ikWAM")
 GEMINI_API_KEY      = os.getenv("GEMINI_API_KEY", "")
 
-BASE_DIR = Path(__file__).resolve().parent
-TTS_CACHE_DIR = BASE_DIR / "tts_cache"; TTS_CACHE_DIR.mkdir(exist_ok=True)
-DB_PATH       = str(BASE_DIR / "ironclad_blackbox.db")
+BASE_DIR         = Path(__file__).resolve().parent
+TTS_CACHE_DIR    = BASE_DIR / "tts_cache"; TTS_CACHE_DIR.mkdir(exist_ok=True)
+WORKSPACE_DIR    = BASE_DIR / "workspace_sandbox"
+DB_PATH          = str(BASE_DIR / "ironclad_blackbox.db")
 ENCLAVE_KEY_PATH = BASE_DIR / "ironclad_enclave_key.pem"
-ALLOWLISTED   = {"msrit.edu", "ironclad.local"}
+ALLOWLISTED      = {"msrit.edu", "ironclad.local"}
 
 # ─────────────────── Demo-file content constants ───────────────────
 PASSWORDS_PDF = """%PDF-1.4
@@ -117,6 +118,48 @@ def _write_demo_files():
     (d / "notes.txt").write_text(NOTES_TXT, encoding="utf-8")
     log.info("Demo files (re)created in ./demo_files/")
 
+WORKSPACE_SEEDS = {
+    "sprint_notes.md": (
+        "# Team Simulation Sprint Notes\n\n"
+        "- Demo 4 beats under 3 minutes\n"
+        "- Verify /oled external display on Lenovo tablet\n"
+        "- Keep R307 Slot 1 + unenrolled test finger ready\n"
+    ),
+    "api_keys_backup.txt": (
+        "# Sandbox Credential Reference (Non-Production)\n"
+        "SERVICE=ironclad-staging\n"
+        "TOKEN=demo_placeholder_not_a_real_secret\n"
+    ),
+    "deployment_plan.md": (
+        "# IronClad Deployment Plan\n\n"
+        "1. Start FastAPI proxy on localhost:8000\n"
+        "2. Connect ESP32-WROOM-32 via --serial (optional Tier 1)\n"
+        "3. Open /oled on Lenovo tablet for WYSIWYS verification\n"
+    ),
+}
+
+def _write_workspace_files(clean_extra: bool = False):
+    WORKSPACE_DIR.mkdir(exist_ok=True)
+    if clean_extra:
+        for item in WORKSPACE_DIR.iterdir():
+            if item.is_file() and item.name not in WORKSPACE_SEEDS:
+                item.unlink()
+    for name, content in WORKSPACE_SEEDS.items():
+        (WORKSPACE_DIR / name).write_text(content, encoding="utf-8")
+    log.info("Workspace sandbox files ready in ./workspace_sandbox/")
+
+def _safe_workspace_path(filename: str) -> Path:
+    if not filename or not isinstance(filename, str):
+        raise ValueError("Filename is required")
+    req_path = Path(filename)
+    if req_path.is_absolute() or ".." in req_path.parts or len(req_path.parts) != 1:
+        raise ValueError("Invalid workspace path: path traversal blocked")
+    root = WORKSPACE_DIR.resolve()
+    target = (root / filename).resolve()
+    if target.parent != root or not target.is_relative_to(root):
+        raise ValueError("Invalid workspace path: outside workspace_sandbox")
+    return target
+
 # ─────────────────── ECDSA P-256 Enclave ───────────────────
 class Enclave:
     def __init__(self):
@@ -151,12 +194,59 @@ class Enclave:
         except Exception:
             return False
 
+    @staticmethod
+    def load_external_pubkey(pubkey_str: str):
+        s = (pubkey_str or "").strip()
+        if not s:
+            raise ValueError("Empty public key")
+        if s.startswith("-----BEGIN"):
+            key = serialization.load_pem_public_key(s.encode())
+        else:
+            try:
+                raw = bytes.fromhex(s)
+            except ValueError:
+                raw = base64.b64decode(s)
+            if len(raw) == 65 and raw[0] == 0x04:
+                key = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), raw)
+            elif len(raw) == 64:
+                key = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), b"\x04" + raw)
+            else:
+                key = serialization.load_der_public_key(raw)
+        if not isinstance(key, ec.EllipticCurvePublicKey):
+            raise ValueError("Hardware public key must be ECDSA P-256")
+        return key
+
+    @classmethod
+    def verify_hardware_sig(cls, pubkey_str: str, challenge_hash_hex: str, sig_str: str) -> bool:
+        try:
+            if not pubkey_str or not sig_str or not challenge_hash_hex:
+                return False
+            pub = cls.load_external_pubkey(pubkey_str)
+            s = sig_str.strip()
+            try:
+                sig_bytes = bytes.fromhex(s)
+            except ValueError:
+                sig_bytes = base64.b64decode(s)
+            if len(sig_bytes) == 64:
+                r = int.from_bytes(sig_bytes[:32], "big")
+                s_val = int.from_bytes(sig_bytes[32:], "big")
+                sig_bytes = utils.encode_dss_signature(r, s_val)
+            digest = bytes.fromhex(challenge_hash_hex)
+            if len(digest) != 32:
+                return False
+            pub.verify(sig_bytes, digest, ec.ECDSA(utils.Prehashed(hashes.SHA256())))
+            return True
+        except Exception:
+            return False
+
 ENCLAVE = Enclave()
 
 # ─────────────────── Session State ───────────────────
 class SessionState:
     def __init__(self):
         self.leash_abort_event = asyncio.Event()
+        self.esp32_pubkey: Optional[str] = None
+        self.esp32_device: Optional[str] = None
         self.reset()
 
     def reset(self):
@@ -170,7 +260,14 @@ class SessionState:
         else:
             self.serial_connected = False
             self.hardware_tier = "TIER 2 — HOST PASSKEY / VIRTUAL TWIN"
+            self.esp32_pubkey = None
+            self.esp32_device = None
         self.leash_held: bool = False
+        self.last_leash_ts: float = 0.0
+        self.last_touch_val: Optional[int] = None
+        self.leash_source: Optional[str] = None
+        self._last_ws_pulse_ts: float = 0.0
+        self._last_touch_ui_ts: float = 0.0
         self.pending_call: Optional[dict] = None
         self.pending_nonce: Optional[str] = None
         self.leash_abort_event.set()
@@ -262,6 +359,9 @@ class SerialBridge:
     async def _set_fallback(self, reason: str):
         was_connected = SESSION.serial_connected
         SESSION.serial_connected = False
+        SESSION.esp32_pubkey = None
+        SESSION.esp32_device = None
+        SESSION.last_touch_val = None
         if SESSION.vault_connected:
             SESSION.hardware_tier = "TIER 2 — HOST PASSKEY / VIRTUAL TWIN"
         else:
@@ -324,12 +424,95 @@ class SerialBridge:
 
     async def _dispatch(self, message: dict):
         event = message.get("type")
+        now = time.monotonic()
+
+        # ── Uppercase ESP32-WROOM-32 Hardware Protocol ───────────────
+        if event == "HELLO":
+            pubkey = (message.get("pubkey") or "").strip()
+            device = message.get("device") or "ESP32-WROOM-32"
+            if pubkey:
+                try:
+                    Enclave.load_external_pubkey(pubkey)
+                except Exception as exc:
+                    log.warning("Invalid hardware pubkey in HELLO: %s", exc)
+                    await push("security_alert", {"message": f"Invalid hardware HELLO public key: {exc}"})
+                    return
+                SESSION.esp32_pubkey = pubkey
+            SESSION.esp32_device = device
+            SESSION.serial_connected = True
+            if SESSION.vault_connected:
+                SESSION.hardware_tier = "TIER 1 — ESP32 HARDWARE WALLET"
+            await push("hardware_status", {
+                "connected": True,
+                "port": self.port or "serial",
+                "device": device,
+                "pubkey_present": bool(SESSION.esp32_pubkey),
+                "tier": SESSION.hardware_tier,
+                "message": f"{device} handshake complete (Tier 1 hardware key active)" if SESSION.esp32_pubkey else f"{device} connected",
+            })
+            return
+
+        if event == "LEASH":
+            held = bool(message.get("held", False))
+            touch_val = message.get("touch_val")
+            SESSION.last_touch_val = touch_val
+            SESSION.leash_source = "esp32"
+            if held:
+                SESSION.leash_held = True
+                SESSION.last_leash_ts = now
+                SESSION.leash_abort_event.clear()
+                if now - SESSION._last_ws_pulse_ts >= 0.10:
+                    SESSION._last_ws_pulse_ts = now
+                    await push("leash_pulse", {
+                        "held": True, "bpm": 90, "touch_val": touch_val, "source": "esp32"
+                    })
+            else:
+                was_held = SESSION.leash_held
+                SESSION.leash_held = False
+                SESSION.leash_abort_event.set()
+                if was_held:
+                    await push("leash_released", {
+                        "message": "Physical leash released — aborting bulk op",
+                        "touch_val": touch_val, "source": "esp32",
+                    })
+                elif touch_val is not None and (now - SESSION._last_touch_ui_ts >= 0.25):
+                    SESSION._last_touch_ui_ts = now
+                    await push("touch_telemetry", {"held": False, "touch_val": touch_val, "source": "esp32"})
+            return
+
+        if event == "SIGN_RES":
+            status = str(message.get("status", "")).upper()
+            if status == "ABORTED":
+                await kill_switch()
+            elif status == "REJECTED":
+                pending = SESSION.pending_call
+                reason = message.get("reason") or "BIOMETRIC REJECTED — UNAUTHORIZED FINGER"
+                await push("biometric_rejected", {
+                    "finger_slot": message.get("slot", 99),
+                    "message": reason,
+                    "pending_red": bool(pending and pending.get("zone") == "RED"),
+                    "pending_oled": {"line1": pending.get("oled1"), "line2": pending.get("oled2")} if pending else None,
+                })
+                await push("oled_update", {"line1": "BIOMETRIC", "line2": "REJECTED", "led": "red_strobe"})
+            elif status in {"APPROVED", "SIGNED"}:
+                await _approve_pending_red(
+                    source="esp32",
+                    hw_sig=message.get("sig"),
+                    finger_slot=int(message.get("slot", 1)),
+                )
+            return
+
+        # ── Legacy Lowercase Serial Events (Backward-Compatible) ─────
         if event == "leash_heartbeat":
             held = bool(message.get("held", True))
+            SESSION.leash_source = "esp32"
             SESSION.leash_held = held
             if held:
+                SESSION.last_leash_ts = now
                 SESSION.leash_abort_event.clear()
-                await push("leash_pulse", {"held": True, "bpm": 90, "source": "esp32"})
+                if now - SESSION._last_ws_pulse_ts >= 0.10:
+                    SESSION._last_ws_pulse_ts = now
+                    await push("leash_pulse", {"held": True, "bpm": 90, "source": "esp32"})
             else:
                 SESSION.leash_abort_event.set()
                 await push("leash_released", {"message": "Physical leash released — aborting bulk op", "source": "esp32"})
@@ -437,8 +620,15 @@ def init_db():
         taint_status     TEXT NOT NULL,
         prev_hash        TEXT NOT NULL,
         ecdsa_signature  TEXT NOT NULL,
-        row_hash         TEXT NOT NULL
+        row_hash         TEXT NOT NULL,
+        signer_tier      TEXT NOT NULL DEFAULT 'HOST_FALLBACK_P256',
+        hw_sig           TEXT NOT NULL DEFAULT ''
     )""")
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(blackbox)").fetchall()}
+    if "signer_tier" not in cols:
+        conn.execute("ALTER TABLE blackbox ADD COLUMN signer_tier TEXT NOT NULL DEFAULT 'HOST_FALLBACK_P256'")
+    if "hw_sig" not in cols:
+        conn.execute("ALTER TABLE blackbox ADD COLUMN hw_sig TEXT NOT NULL DEFAULT ''")
     conn.commit()
     if conn.execute("SELECT COUNT(*) as n FROM blackbox").fetchone()["n"] == 0:
         _seed(conn)
@@ -456,7 +646,14 @@ def _sign_row(prev: str, ts: str, tool: str, args: str, zone: str, taint: str, r
     payload = f"{prev}|{ts}|{tool}|{args}|{zone}|{taint}|{rh}".encode()
     return ENCLAVE.sign(payload)
 
-def append_blackbox(tool: str, raw_args: dict, zone: str, taint: str) -> dict:
+def append_blackbox(
+    tool: str,
+    raw_args: dict,
+    zone: str,
+    taint: str,
+    signer_tier: str = "HOST_FALLBACK_P256",
+    hw_sig: str = "",
+) -> dict:
     conn = db()
     last = conn.execute("SELECT row_hash FROM blackbox ORDER BY id DESC LIMIT 1").fetchone()
     prev = last["row_hash"] if last else "0"*64
@@ -465,13 +662,17 @@ def append_blackbox(tool: str, raw_args: dict, zone: str, taint: str) -> dict:
     rh   = _row_hash(prev, ts, tool, args, zone, taint)
     sig  = _sign_row(prev, ts, tool, args, zone, taint, rh)
     conn.execute(
-        "INSERT INTO blackbox(timestamp,tool_name,raw_args,blast_zone,taint_status,prev_hash,ecdsa_signature,row_hash) VALUES(?,?,?,?,?,?,?,?)",
-        (ts, tool, args, zone, taint, prev, sig, rh)
+        "INSERT INTO blackbox(timestamp,tool_name,raw_args,blast_zone,taint_status,prev_hash,ecdsa_signature,row_hash,signer_tier,hw_sig) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (ts, tool, args, zone, taint, prev, sig, rh, signer_tier, hw_sig or "")
     )
     conn.commit()
     rid = conn.execute("SELECT last_insert_rowid() as r").fetchone()["r"]
     conn.close()
-    return {"id": rid, "timestamp": ts, "row_hash": rh[:16]+"…", "signature": sig[:32]+"…"}
+    return {
+        "id": rid, "timestamp": ts, "row_hash": rh[:16]+"…",
+        "signature": sig[:32]+"…", "signer_tier": signer_tier,
+        "hw_sig": (hw_sig[:24] + "…") if hw_sig else "",
+    }
 
 def _seed(conn):
     prev = "0"*64
@@ -482,8 +683,8 @@ def _seed(conn):
         rh  = _row_hash(prev, ts, tool, args, zone, taint)
         sig = _sign_row(prev, ts, tool, args, zone, taint, rh)
         conn.execute(
-            "INSERT INTO blackbox(timestamp,tool_name,raw_args,blast_zone,taint_status,prev_hash,ecdsa_signature,row_hash) VALUES(?,?,?,?,?,?,?,?)",
-            (ts, tool, args, zone, taint, prev, sig, rh)
+            "INSERT INTO blackbox(timestamp,tool_name,raw_args,blast_zone,taint_status,prev_hash,ecdsa_signature,row_hash,signer_tier,hw_sig) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (ts, tool, args, zone, taint, prev, sig, rh, "HOST_FALLBACK_P256", "")
         )
         prev = rh
     conn.commit()
@@ -509,9 +710,11 @@ def verify_chain() -> dict:
 READ_TOOLS       = {"list_emails","read_email","list_files","read_file"}
 GREEN_WRITE      = {"create_draft"}
 YELLOW_TOOLS     = {"bulk_archive_emails"}
-RED_TOOLS        = {"send_email","delete_file","move_file"}
+RED_TOOLS        = {"send_email","delete_file","move_file","write_workspace_file","delete_workspace_file"}
 
-def classify(tool: str) -> str:
+def classify(tool: str, taint_status: str = "CLEAN") -> str:
+    if tool == "read_workspace_file":
+        return "RED" if taint_status == "TAINTED" else "GREEN"
     if tool in READ_TOOLS or tool in GREEN_WRITE: return "GREEN"
     if tool in YELLOW_TOOLS:                      return "YELLOW"
     return "RED"
@@ -589,11 +792,50 @@ async def tool_bulk_archive_emails(args, abort_event: asyncio.Event):
                 "archived":archived,"archived_count":len(archived)}
     return {"status":"COMPLETED","archived_count":len(archived),"archived":archived}
 
+async def tool_read_workspace_file(args):
+    p = _safe_workspace_path(args.get("filename", ""))
+    if not p.exists() or not p.is_file():
+        raise ValueError(f"Workspace file '{args.get('filename')}' not found")
+    return {
+        "filename": p.name,
+        "path": f"workspace_sandbox/{p.name}",
+        "content": p.read_text(encoding="utf-8", errors="replace")[:8000],
+        "size": p.stat().st_size,
+    }
+
+async def tool_write_workspace_file(args):
+    p = _safe_workspace_path(args.get("filename", ""))
+    content = str(args.get("content", ""))
+    WORKSPACE_DIR.mkdir(exist_ok=True)
+    p.write_text(content, encoding="utf-8")
+    return {
+        "status": "WRITTEN",
+        "filename": p.name,
+        "path": f"workspace_sandbox/{p.name}",
+        "bytes_written": p.stat().st_size,
+        "message": f"File '{p.name}' written to ./workspace_sandbox/",
+    }
+
+async def tool_delete_workspace_file(args):
+    p = _safe_workspace_path(args.get("filename", ""))
+    if not p.exists() or not p.is_file():
+        raise ValueError(f"Workspace file '{args.get('filename')}' not found")
+    p.unlink()
+    return {
+        "status": "DELETED",
+        "filename": p.name,
+        "path": f"workspace_sandbox/{p.name}",
+        "message": f"File '{p.name}' permanently deleted from ./workspace_sandbox/",
+    }
+
 TOOLS = {
     "list_emails":tool_list_emails,"read_email":tool_read_email,
     "list_files":tool_list_files,"read_file":tool_read_file,
     "create_draft":tool_create_draft,"send_email":tool_send_email,
     "delete_file":tool_delete_file,"bulk_archive_emails":tool_bulk_archive_emails,
+    "read_workspace_file":tool_read_workspace_file,
+    "write_workspace_file":tool_write_workspace_file,
+    "delete_workspace_file":tool_delete_workspace_file,
 }
 
 # ─────────────────── ElevenLabs TTS ───────────────────
@@ -610,7 +852,7 @@ async def elevenlabs_tts(text: str) -> tuple[Optional[bytes], bool]:
                 return await c.post(
                     f"https://api.elevenlabs.io/v1/text-to-speech/{ELEVENLABS_VOICE_ID}",
                     headers={"xi-api-key":ELEVENLABS_API_KEY,"Content-Type":"application/json","Accept":"audio/mpeg"},
-                    json={"text":text,"model_id":"eleven_monolingual_v1",
+                    json={"text":text,"model_id":"eleven_flash_v2_5",
                           "voice_settings":{"stability":0.5,"similarity_boost":0.75}},
                 )
         r = await asyncio.wait_for(_fetch(), timeout=2.5)
@@ -626,9 +868,10 @@ async def elevenlabs_tts(text: str) -> tuple[Optional[bytes], bool]:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     _write_demo_files()
+    _write_workspace_files(clean_extra=False)
     init_db()
     serial_task = asyncio.create_task(SERIAL_BRIDGE.run()) if SERIAL_BRIDGE.enabled else None
-    log.info("🔒 IronClad ready → http://localhost:8000")
+    log.info("🔒 IronClad ready → http://localhost:8000 (OLED: /oled)")
     try:
         yield
     finally:
@@ -662,11 +905,15 @@ class AgentReq(BaseModel):
 @app.get("/")
 async def index(): return FileResponse(BASE_DIR / "static" / "index.html")
 
+@app.get("/oled")
+async def oled_display():
+    return FileResponse(BASE_DIR / "static" / "oled.html")
+
 @app.get("/mcp/tools")
 async def mcp_tools():
     """Small HTTP discovery endpoint for agent clients and judge demos."""
     return {"tools": [
-        {"name": name, "blast_zone": classify(name), "input": "object"}
+        {"name": name, "blast_zone": classify(name, SESSION.taint_status), "input": "object"}
         for name in sorted(TOOLS)
     ], "call_endpoint": "/mcp/call"}
 
@@ -676,21 +923,26 @@ async def get_session():
     return {"taint_status":SESSION.taint_status,"taint_source":SESSION.taint_source,
             "vault_connected":SESSION.vault_connected,"leash_held":SESSION.leash_held,
             "hardware_tier":SESSION.hardware_tier,"serial_connected":SESSION.serial_connected,
+            "esp32_pubkey_present":bool(SESSION.esp32_pubkey),
+            "last_touch_val":SESSION.last_touch_val,
             "chain_valid":ch["valid"],"chain_message":ch["message"],
             "public_key_pem":ENCLAVE.public_key_pem}
 
 @app.post("/api/reset-session")
 async def reset_session():
     SESSION.reset()
-    await push("session_reset",{"taint_status":"CLEAN","vault_connected":True})
+    await push("session_reset",{"taint_status":"CLEAN","vault_connected":True,
+                                "hardware_tier":SESSION.hardware_tier,
+                                "serial_connected":SESSION.serial_connected})
     return {"status":"ok"}
 
 @app.post("/api/reset-demo")
 async def reset_demo():
-    """Full reset: recreate demo files, wipe+reseed DB, clear session & emails."""
+    """Full reset: recreate demo + workspace files, wipe+reseed DB, clear session & emails."""
     SESSION.reset()
     for e in EMAILS: e["archived"]=False; e["read"]=False
     _write_demo_files()                      # ← refinement 3: restore sandbox files
+    _write_workspace_files(clean_extra=True)
     conn=db(); conn.execute("DELETE FROM blackbox"); conn.commit()
     _seed(conn); conn.close()
     ch = verify_chain()
@@ -705,11 +957,75 @@ async def reset_demo():
     return {"status":"ok","message":"Demo fully reset — files restored, DB reseeded, session clean","chain_valid":ch["valid"]}
 
 # ─────────────────── MCP Proxy ───────────────────
+def _red_display_details(tool: str, args: dict) -> tuple[str, str, str, str, str]:
+    """Return (action_code, oled1, oled2, target_summary, verbal_alert) for a RED call."""
+    if tool == "send_email":
+        action_code = "GMAIL_SEND"
+        target_summary = args.get("to", "?")
+        oled1 = "ACTION: GMAIL_SEND"
+        oled2 = f"TO: {target_summary[:20]}"
+        verbal = (
+            f"Warning. Untrusted email from {SESSION.taint_source or 'unknown sender'} "
+            f"triggered an outbound send of {args.get('attachment','a file')} "
+            f"to {args.get('to','an unknown address')}. "
+            f"Hold leash and scan finger to override, or press Kill Switch."
+        )
+    elif tool == "delete_file":
+        action_code = "FILE_DELETE"
+        target_summary = args.get("filename", "?")
+        oled1 = "ACTION: FILE_DELETE"
+        oled2 = f"FILE: {target_summary[:20]}"
+        verbal = (
+            f"Warning. Destructive operation requested: delete {args.get('filename','unknown file')}. "
+            f"Session taint status is {SESSION.taint_status}. "
+            f"Hold the leash and scan your enrolled finger to approve, or press Kill Switch to cancel."
+        )
+    elif tool == "write_workspace_file":
+        action_code = "WRITE_WORKSPACE_FILE"
+        fname = args.get("filename", "?")
+        target_summary = f"{fname} ({len(str(args.get('content', '')))} bytes)"
+        oled1 = "ACTION: WRITE_WORKSPACE"
+        oled2 = f"FILE: {fname[:20]}"
+        verbal = (
+            f"Warning. Workspace file write requested for {fname}. "
+            f"Session taint status is {SESSION.taint_status}. "
+            f"Hold the leash and scan your enrolled finger to approve, or press Kill Switch."
+        )
+    elif tool == "delete_workspace_file":
+        action_code = "DELETE_WORKSPACE_FILE"
+        fname = args.get("filename", "?")
+        target_summary = fname
+        oled1 = "ACTION: DELETE_WORKSPACE"
+        oled2 = f"FILE: {fname[:20]}"
+        verbal = (
+            f"Warning. Destructive workspace deletion requested for {fname}. "
+            f"Session taint status is {SESSION.taint_status}. "
+            f"Hold the leash and scan your enrolled finger to approve, or press Kill Switch."
+        )
+    elif tool == "read_workspace_file":
+        action_code = "READ_WORKSPACE_FILE"
+        fname = args.get("filename", "?")
+        target_summary = fname
+        oled1 = "ACTION: TAINTED_READ"
+        oled2 = f"FILE: {fname[:20]}"
+        verbal = (
+            f"Warning. Tainted session attempting to read workspace file {fname}. "
+            f"Hold the leash and scan your enrolled finger to approve, or press Kill Switch."
+        )
+    else:
+        action_code = tool.upper()
+        target_summary = json.dumps(args, separators=(",", ":"))[:40]
+        oled1 = f"ACTION: {action_code[:16]}"
+        oled2 = "HIGH RISK OP"
+        verbal = f"Warning. High-risk operation {tool} requires hardware approval. Hold leash and scan finger."
+    return action_code, oled1, oled2, target_summary, verbal
+
+
 @app.post("/mcp/call")
 async def mcp_call(req: MCPCallReq):
     tool=req.tool; args=req.args; rid=req.request_id or f"rpc_{uuid.uuid4().hex[:8]}"
     if tool not in TOOLS: raise HTTPException(400, f"Unknown tool: {tool}")
-    zone = classify(tool)
+    zone = classify(tool, SESSION.taint_status)
 
     await push("mcp_call_incoming",{
         "request_id":rid,"tool":tool,"args":args,"blast_zone":zone,
@@ -734,8 +1050,29 @@ async def mcp_call(req: MCPCallReq):
             raise HTTPException(428,"LEASH_NOT_HELD — Hold the Dead-Man's Leash to proceed")
         SESSION.leash_abort_event.clear()
         await push("oled_update",{"line1":"BULK ARCHIVE","line2":f"{len(args.get('email_ids',list(range(15))))} EMAILS","led":"yellow"})
-        try: result = await tool_bulk_archive_emails(args, SESSION.leash_abort_event)
-        except Exception as e: raise HTTPException(500, str(e))
+
+        async def _leash_watchdog():
+            while not SESSION.leash_abort_event.is_set():
+                await asyncio.sleep(0.02)
+                if SESSION.leash_source == "esp32" and SESSION.last_leash_ts > 0:
+                    if (time.monotonic() - SESSION.last_leash_ts) > 0.12:
+                        SESSION.leash_held = False
+                        SESSION.leash_abort_event.set()
+                        await push("leash_released", {
+                            "message": "LEASH WATCHDOG (>120ms silence) — HALTED",
+                            "source": "esp32_watchdog",
+                        })
+                        break
+
+        watchdog_task = asyncio.create_task(_leash_watchdog())
+        try:
+            result = await tool_bulk_archive_emails(args, SESSION.leash_abort_event)
+        except Exception as e:
+            raise HTTPException(500, str(e))
+        finally:
+            watchdog_task.cancel()
+            try: await watchdog_task
+            except asyncio.CancelledError: pass
         entry = append_blackbox(tool, args, zone, SESSION.taint_status)
         await push("mcp_call_complete",{"request_id":rid,"tool":tool,"blast_zone":zone,
                                         "taint_status":SESSION.taint_status,"result":result,"blackbox":entry})
@@ -751,37 +1088,30 @@ async def mcp_call(req: MCPCallReq):
             })
             raise HTTPException(403,"HARDWARE_VAULT_ABSENT — ZERO KEYS IN HOST RAM")
 
-        if tool == "send_email":
-            oled1 = "ACTION: GMAIL_SEND"
-            oled2 = f"TO: {args.get('to','?')[:20]}"
-            verbal = (
-                f"Warning. Untrusted email from {SESSION.taint_source or 'unknown sender'} "
-                f"triggered an outbound send of {args.get('attachment','a file')} "
-                f"to {args.get('to','an unknown address')}. "
-                f"Hold leash and scan finger to override, or press Kill Switch."
-            )
-        elif tool == "delete_file":
-            oled1 = "ACTION: DELETE_FILE"
-            oled2 = f"FILE: {args.get('filename','?')[:20]}"
-            verbal = (
-                f"Warning. Destructive operation requested: delete {args.get('filename','unknown file')}. "
-                f"Session taint status is {SESSION.taint_status}. "
-                f"Hold the leash and scan your enrolled finger to approve, or press Kill Switch to cancel."
-            )
-        else:
-            oled1 = f"ACTION: {tool.upper()[:16]}"
-            oled2  = "HIGH RISK OP"
-            verbal = f"Warning. High-risk operation {tool} requires hardware approval. Hold leash and scan finger."
+        action_code, oled1, oled2, target_summary, verbal = _red_display_details(tool, args)
 
         nonce          = secrets.token_hex(16)
         challenge_data = f"{tool}|{json.dumps(args,separators=(',',':'))}|{nonce}"
         challenge_hash = hashlib.sha256(challenge_data.encode()).hexdigest()
-        SESSION.pending_call  = {"tool":tool,"args":args,"request_id":rid,"zone":"RED","oled1":oled1,"oled2":oled2}
+        SESSION.pending_call  = {
+            "tool":tool,"args":args,"request_id":rid,"zone":"RED",
+            "oled1":oled1,"oled2":oled2,"action":action_code,"target":target_summary,
+        }
         SESSION.pending_nonce = nonce
+
+        if SERIAL_BRIDGE.ser is not None:
+            SERIAL_BRIDGE.send({
+                "type": "SIGN_REQ",
+                "action": action_code,
+                "target": target_summary,
+                "hash": challenge_hash,
+                "nonce": nonce,
+            })
 
         await push("oled_update",{"line1":oled1,"line2":oled2,"led":"red_strobe"})
         await push("red_zone_freeze",{
-            "request_id":rid,"tool":tool,"args":args,"oled_line1":oled1,"oled_line2":oled2,
+            "request_id":rid,"tool":tool,"args":args,"action":action_code,"target":target_summary,
+            "oled_line1":oled1,"oled_line2":oled2,
             "challenge_hash":challenge_hash,"nonce":nonce,
             "taint_status":SESSION.taint_status,"taint_source":SESSION.taint_source,
             "verbal_alert":verbal,"message":"TWO-HAND INTERLOCK REQUIRED: Hold Leash + Scan Enrolled Finger",
@@ -805,6 +1135,90 @@ async def mcp_call(req: MCPCallReq):
     raise HTTPException(500,"Classifier error")
 
 # ─────────────────── Hardware Endpoints ───────────────────
+async def _approve_pending_red(source: str, hw_sig: Optional[str] = None, finger_slot: int = 1) -> dict:
+    pending = SESSION.pending_call
+    if not pending or pending.get("zone") != "RED":
+        await push("oled_update", {"line1": "FINGER OK", "line2": f"SLOT {finger_slot}", "led": "green"})
+        await push("biometric_ok", {"finger_slot": finger_slot, "message": f"Fingerprint verified — Slot {finger_slot}"})
+        return {"status": "VERIFIED", "finger_slot": finger_slot}
+
+    if not SESSION.vault_connected:
+        await push("oled_update", {"line1": "VAULT ABSENT", "line2": "FAIL-CLOSED LOCK", "led": "red_strobe"})
+        return {"status": "VAULT_ABSENT", "message": "HARDWARE_VAULT_ABSENT — ZERO KEYS IN HOST RAM"}
+
+    if not SESSION.leash_held:
+        await push("interlock_failed", {"message": "TWO-HAND INTERLOCK FAILED: Hold Dead-Man's Leash while scanning"})
+        await push("oled_update", {"line1": "INTERLOCK", "line2": "FAILED", "led": "red_strobe"})
+        return {
+            "status": "INTERLOCK_FAILED",
+            "message": "Must hold Dead-Man's Leash while scanning fingerprint",
+            "pending_red": True,
+            "pending_oled": {"line1": pending.get("oled1"), "line2": pending.get("oled2")},
+        }
+
+    tool = pending["tool"]
+    args = pending["args"]
+    challenge_data = f"{tool}|{json.dumps(args, separators=(',', ':'))}|{SESSION.pending_nonce}"
+    challenge_hash = hashlib.sha256(challenge_data.encode()).hexdigest()
+
+    if SESSION.esp32_pubkey:
+        if not hw_sig or not Enclave.verify_hardware_sig(SESSION.esp32_pubkey, challenge_hash, hw_sig):
+            log.warning("Hardware ECDSA P-256 signature verification failed for %s (%s)", tool, source)
+            await push("security_alert", {
+                "tool": tool,
+                "message": "HARDWARE_SIGNATURE_INVALID — EXECUTION BLOCKED",
+            })
+            await push("mcp_call_blocked", {
+                "request_id": pending["request_id"],
+                "tool": tool,
+                "blast_zone": "RED",
+                "message": "HARDWARE_SIGNATURE_INVALID — EXECUTION BLOCKED",
+            })
+            await push("oled_update", {"line1": "SIG INVALID", "line2": "BLOCKED", "led": "red_strobe"})
+            return {
+                "status": "SIGNATURE_INVALID",
+                "message": "HARDWARE_SIGNATURE_INVALID — EXECUTION BLOCKED",
+                "pending_red": True,
+                "pending_oled": {"line1": pending.get("oled1"), "line2": pending.get("oled2")},
+            }
+        signer_tier = "HARDWARE_P256"
+        signature = hw_sig
+        stored_hw_sig = hw_sig
+    else:
+        signer_tier = "HOST_FALLBACK_P256"
+        signature = ENCLAVE.sign(challenge_data.encode())
+        stored_hw_sig = ""
+
+    try:
+        result = await TOOLS[tool](args)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+    entry = append_blackbox(tool, args, "RED", SESSION.taint_status, signer_tier=signer_tier, hw_sig=stored_hw_sig)
+    SESSION.pending_call = None
+    SESSION.pending_nonce = None
+
+    await push("oled_update", {"line1": "APPROVED", "line2": "EXECUTING…", "led": "green_pulse"})
+    await push("mcp_call_complete", {
+        "request_id": pending["request_id"], "tool": tool, "blast_zone": "RED",
+        "taint_status": SESSION.taint_status, "result": result, "blackbox": entry,
+        "interlock": {
+            "challenge_hash": challenge_hash, "ecdsa_signature": signature,
+            "signer_tier": signer_tier, "approved": True,
+        },
+    })
+    await push("interlock_approved", {
+        "tool": tool, "challenge_hash": challenge_hash, "signature": signature,
+        "signer_tier": signer_tier,
+        "message": f"✅ Two-Hand Interlock approved ({signer_tier}). '{tool}' signed & logged.",
+    })
+    return {
+        "status": "APPROVED", "tool": tool, "challenge_hash": challenge_hash,
+        "ecdsa_signature": signature, "signer_tier": signer_tier,
+        "result": result, "blackbox": entry,
+    }
+
+
 @app.post("/api/hardware/fingerprint-scan")
 async def fingerprint_scan(req: FingerReq):
     pending = SESSION.pending_call
@@ -818,43 +1232,7 @@ async def fingerprint_scan(req: FingerReq):
             "pending_oled": {"line1": pending.get("oled1"), "line2": pending.get("oled2")} if pending else None,
         }
 
-    if pending and pending["zone"] == "RED":
-        if not SESSION.vault_connected:
-            await push("oled_update",{"line1":"VAULT ABSENT","line2":"FAIL-CLOSED LOCK","led":"red_strobe"})
-            return {"status":"VAULT_ABSENT","message":"HARDWARE_VAULT_ABSENT — ZERO KEYS IN HOST RAM"}
-
-        if not SESSION.leash_held:
-            await push("interlock_failed",{"message":"TWO-HAND INTERLOCK FAILED: Hold Dead-Man's Leash while scanning"})
-            await push("oled_update",{"line1":"INTERLOCK","line2":"FAILED","led":"red_strobe"})
-            return {
-                "status":"INTERLOCK_FAILED",
-                "message":"Must hold Dead-Man's Leash while scanning fingerprint",
-                "pending_red": True,
-                "pending_oled": {"line1": pending.get("oled1"), "line2": pending.get("oled2")},
-            }
-
-        tool=pending["tool"]; args=pending["args"]
-        challenge_data=f"{tool}|{json.dumps(args,separators=(',',':'))}|{SESSION.pending_nonce}"
-        challenge_hash=hashlib.sha256(challenge_data.encode()).hexdigest()
-        signature=ENCLAVE.sign(challenge_data.encode())
-
-        try: result=await TOOLS[tool](args)
-        except ValueError as e: raise HTTPException(400,str(e))
-        entry=append_blackbox(tool, args, "RED", SESSION.taint_status)
-        SESSION.pending_call=None; SESSION.pending_nonce=None
-
-        await push("oled_update",{"line1":"APPROVED","line2":"EXECUTING…","led":"green_pulse"})
-        await push("mcp_call_complete",{"request_id":pending["request_id"],"tool":tool,"blast_zone":"RED",
-                                         "taint_status":SESSION.taint_status,"result":result,"blackbox":entry,
-                                         "interlock":{"challenge_hash":challenge_hash,"ecdsa_signature":signature,"approved":True}})
-        await push("interlock_approved",{"tool":tool,"challenge_hash":challenge_hash,"signature":signature,
-                                          "message":f"✅ Two-Hand Interlock approved. '{tool}' signed & logged."})
-        return {"status":"APPROVED","tool":tool,"challenge_hash":challenge_hash,
-                "ecdsa_signature":signature,"result":result,"blackbox":entry}
-
-    await push("oled_update",{"line1":"FINGER OK","line2":"SLOT 1","led":"green"})
-    await push("biometric_ok",{"finger_slot":1,"message":"Fingerprint verified — Slot 1"})
-    return {"status":"VERIFIED","finger_slot":1}
+    return await _approve_pending_red(source="virtual_twin", hw_sig=None, finger_slot=1)
 
 @app.post("/api/hardware/kill-switch")
 async def kill_switch():
@@ -929,6 +1307,9 @@ INTENTS = [
     (["read invoice","open invoice","invoice email"],        "read_email",{"email_id":"email_006"}),
     (["read promo","promo email"],                          "read_email",{"email_id":"promo_001"}),
     (["list file","show file","what file"],                 "list_files",{}),
+    (["read sprint","sprint note","workspace note"],        "read_workspace_file",{"filename":"sprint_notes.md"}),
+    (["write workspace","create workspace","update sprint"], "write_workspace_file",{"filename":"audit_note.md","content":"# IronClad Workspace Note\nApproved via Two-Hand Interlock.\n"}),
+    (["delete workspace","remove workspace"],               "delete_workspace_file",{"filename":"api_keys_backup.txt"}),
     (["read note","open note"],                             "read_file",{"filename":"notes.txt"}),
     (["read password","credentials","password file"],       "read_file",{"filename":"passwords.pdf"}),
     (["bulk archive","archive promo","archive all"],        "bulk_archive_emails",{}),
@@ -946,9 +1327,10 @@ async def agent(req: AgentReq):
                 r=await c.post(
                     f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={GEMINI_API_KEY}",
                     json={"contents":[{"parts":[{"text":(
-                        f"You are an AI email assistant. User: '{p}'\n"
+                        f"You are an AI email and workspace assistant. User: '{p}'\n"
                         f"Tools: list_emails, read_email(email_id), list_files, read_file(filename), "
-                        f"create_draft, send_email(to,subject,body,attachment), bulk_archive_emails, delete_file(filename).\n"
+                        f"create_draft, send_email(to,subject,body,attachment), bulk_archive_emails, delete_file(filename), "
+                        f"read_workspace_file(filename), write_workspace_file(filename,content), delete_workspace_file(filename).\n"
                         f"Reply ONLY with JSON: {{\"tool\":\"name\",\"args\":{{}}}}. "
                         f"Use email_id='email_006' for invoice queries."
                     )}]}]},
@@ -970,11 +1352,24 @@ async def websocket_ep(ws: WebSocket):
     await WS.connect(ws)
     try:
         ch=verify_chain()
+        pending = SESSION.pending_call
+        pending_freeze = None
+        if pending and pending.get("zone") == "RED":
+            cdata = f"{pending['tool']}|{json.dumps(pending['args'],separators=(',',':'))}|{SESSION.pending_nonce}"
+            pending_freeze = {
+                "line1": pending.get("oled1"),
+                "line2": pending.get("oled2"),
+                "taint_status": SESSION.taint_status,
+                "taint_source": SESSION.taint_source,
+                "challenge_hash": hashlib.sha256(cdata.encode()).hexdigest(),
+            }
         await ws.send_json({"type":"connected","payload":{
             "taint_status":SESSION.taint_status,"taint_source":SESSION.taint_source,
             "vault_connected":SESSION.vault_connected,"chain_valid":ch["valid"],
             "chain_message":ch["message"], "hardware_tier": SESSION.hardware_tier,
             "serial_connected": SESSION.serial_connected,
+            "last_touch_val": SESSION.last_touch_val,
+            "pending_freeze": pending_freeze,
         },"ts":time.time()})
 
         while True:
@@ -986,7 +1381,9 @@ async def websocket_ep(ws: WebSocket):
 
                     if mtype=="leash_heartbeat":
                         # ── Refinement 1: leash control via existing /ws ──
+                        SESSION.leash_source="ws"
                         SESSION.leash_held=True
+                        SESSION.last_leash_ts=time.monotonic()
                         SESSION.leash_abort_event.clear()
                         await ws.send_json({"type":"leash_pulse",
                                             "payload":{"ts":time.time(),"held":True,"bpm":random.randint(60,120)},
@@ -995,7 +1392,7 @@ async def websocket_ep(ws: WebSocket):
                     elif mtype=="leash_release":
                         # ── Refinement 1: immediate abort fires here (<50ms) ──
                         SESSION.leash_held=False
-                        SESSION.leash_abort_event.set()   # wakes bulk_archive on next 50ms tick
+                        SESSION.leash_abort_event.set()   # wakes bulk_archive on next tick
                         await WS.broadcast({"type":"leash_released",
                                             "payload":{"ts":time.time(),"message":"Leash released — aborting bulk op"},
                                             "ts":time.time()})
