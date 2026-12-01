@@ -462,7 +462,14 @@
             <span class="text-[11px] font-bold tracking-[0.1em] uppercase text-[#6B7280]">Tamper-Evident Black Box</span>
             <span id="bb-chain-badge" class="px-2 py-0.5 rounded-full text-[10px] font-bold zone-green">CHAIN VERIFIED</span>
           </div>
-          <button onclick="loadBlackBox()" class="text-[11px] font-medium text-[#6B7280] hover:text-[#111111] transition-colors">↺ Refresh</button>
+          <div class="flex items-center gap-2">
+            <button id="btn-export-audit" onclick="exportAuditReport()"
+                    class="px-2 py-0.5 text-[11px] font-medium rounded border border-[#E5E7EB] bg-white text-[#374151] hover:bg-[#F9FAFB] hover:text-[#111111] transition-colors"
+                    title="Download current Black Box entries, session taint, and hardware tier as JSON">
+              ⬇ Export Audit JSON
+            </button>
+            <button onclick="loadBlackBox()" class="text-[11px] font-medium text-[#6B7280] hover:text-[#111111] transition-colors">↺ Refresh</button>
+          </div>
         </div>
 
         <div id="bb-tamper-alert" class="hidden mx-3 mt-3 p-2.5 rounded-lg border border-[#FECACA] bg-[#FEF2F2] shrink-0">
@@ -512,6 +519,8 @@ let vaultConnected = true;
 let tamperActive = false;
 let currentAudio = null;
 let lastFrozenOled = null;
+let latestBlackBoxEntries = [];
+let latestChainState = { valid: true, message: 'CHAIN VERIFIED', broken_at: null };
 
 // ─── WebSocket ────────────────────────────────────────────────
 function connectWS() {
@@ -727,7 +736,7 @@ function onTaintUpdate(payload) {
     zone: isClean ? 'GREEN' : 'RED',
     ts: new Date().toISOString(),
   });
-  if (payload.blackbox) refreshBlackbox();
+  if (payload.blackbox) loadBlackBox();
 }
 
 function onOledUpdate(payload) {
@@ -992,7 +1001,7 @@ async function clearTaint() {
   try {
     const r = await fetch('/api/session/clear-taint', { method: 'POST' });
     if (r.ok) {
-      await refreshBlackbox();
+      await loadBlackBox();
     }
   } catch {}
 }
@@ -1346,6 +1355,8 @@ async function loadBlackBox() {
   const { entries } = await r.json();
   const cv = await fetch('/api/verify-chain');
   const chain = await cv.json();
+  latestBlackBoxEntries = Array.isArray(entries) ? entries : [];
+  latestChainState = chain || latestChainState;
   const tbody = document.getElementById('bb-table-body');
   const broken = !chain.valid;
   const brokenAt = chain.broken_at;
@@ -1382,6 +1393,59 @@ async function loadBlackBox() {
       <td class="py-1.5 text-[#6B7280] whitespace-nowrap">${sigShort}${tierBadge}</td>
     </tr>`;
   }).join('');
+}
+
+function exportAuditReport() {
+  const taintLabel = (document.getElementById('taint-label')?.textContent || 'SESSION: CLEAN').trim();
+  const taintSrcPill = document.getElementById('taint-source-pill');
+  const taintSource = (taintSrcPill && !taintSrcPill.classList.contains('hidden'))
+    ? (document.getElementById('taint-source-text')?.textContent || '').trim() || null
+    : null;
+  const hardwareTier = (document.getElementById('hardware-tier')?.textContent || '').trim();
+  const vaultStatus = (document.getElementById('vault-label')?.textContent || '').trim();
+  const chainStatus = (document.getElementById('bb-chain-badge')?.textContent || '').trim();
+
+  let entries = latestBlackBoxEntries;
+  if (!entries.length) {
+    entries = Array.from(document.querySelectorAll('#bb-table-body tr'))
+      .map(tr => Array.from(tr.querySelectorAll('td')).map(td => td.textContent.trim()))
+      .filter(cols => cols.length >= 8)
+      .map(cols => ({
+        id: Number(cols[0]) || cols[0],
+        time: cols[1],
+        tool_name: cols[2],
+        raw_args: cols[3],
+        blast_zone: cols[4],
+        taint_status: cols[5],
+        row_hash: cols[6],
+        signature: cols[7],
+      }));
+  }
+
+  const report = {
+    exported_at: new Date().toISOString(),
+    session: {
+      taint_status: taintLabel.includes('TAINTED') ? 'TAINTED' : 'CLEAN',
+      taint_label: taintLabel,
+      taint_source: taintSource,
+      hardware_tier: hardwareTier,
+      vault_status: vaultStatus,
+      chain_status: chainStatus,
+      chain_valid: Boolean(latestChainState.valid),
+    },
+    entry_count: entries.length,
+    blackbox_entries: entries,
+  };
+
+  const blob = new Blob([JSON.stringify(report, null, 2) + '\n'], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'ironclad_audit_report.json';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function simulateTamper() {
