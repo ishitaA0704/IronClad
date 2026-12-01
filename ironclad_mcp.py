@@ -242,6 +242,21 @@ async def list_windows_folder() -> str:
     })
 
 
+async def _inspect_output_via_proxy(tool: str, filename: str, output_text: str) -> dict:
+    """Call /mcp/inspect-output after reading real Windows files; fail-soft to stderr."""
+    try:
+        async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT, trust_env=False) as client:
+            resp = await client.post(
+                f"{BASE_URL}/mcp/inspect-output",
+                json={"tool": tool, "filename": filename, "output_text": output_text},
+            )
+        if resp.status_code < 400:
+            return resp.json()
+    except Exception as exc:
+        print(f"[ironclad_mcp] warning: inspect-output failed: {exc}", file=sys.stderr)
+    return {}
+
+
 @mcp.tool()
 async def read_windows_file(filename: str) -> str:
     """Read a real file inside Desktop/IronClad_Protected (GREEN when CLEAN; RED if TAINTED or sensitive)."""
@@ -255,13 +270,16 @@ async def read_windows_file(filename: str) -> str:
         return json.dumps({"error": str(exc)})
     if not target.exists() or not target.is_file():
         return json.dumps({"error": f"File '{filename}' not found in {REAL_WIN_DIR}"})
+    content = target.read_text(encoding="utf-8", errors="replace")[:8000]
+    inspection = await _inspect_output_via_proxy("read_windows_file", target.name, content)
     return json.dumps({
         "status": proxy_data.get("status"),
         "blast_zone": proxy_data.get("blast_zone"),
         "filename": target.name,
         "path": str(target),
-        "content": target.read_text(encoding="utf-8", errors="replace")[:8000],
+        "content": content,
         "size": target.stat().st_size,
+        "inspection": inspection,
     })
 
 

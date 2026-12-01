@@ -30,6 +30,13 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from smart_inspector import (
+    explain_semantic_risk,
+    inspect_outbound_payload,
+    inspect_untrusted_input,
+    merge_blast_zone,
+)
+
 # ─────────────────────── Config ───────────────────────
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -944,6 +951,11 @@ class TamperReq(BaseModel):
 class AgentReq(BaseModel):
     prompt: str
 
+class InspectOutputReq(BaseModel):
+    tool: str
+    filename: str = ""
+    output_text: str
+
 # ─────────────────── Routes ───────────────────
 @app.get("/")
 async def index(): return FileResponse(BASE_DIR / "static" / "index.html")
@@ -1133,14 +1145,49 @@ def _red_display_details(tool: str, args: dict) -> tuple[str, str, str, str, str
     return action_code, oled1, oled2, target_summary, verbal
 
 
+async def _apply_untrusted_inspection(tool: str, source_label: str, output_text: str) -> dict:
+    insp = inspect_untrusted_input(tool, output_text)
+    if insp.get("tainted"):
+        old = SESSION.taint_status
+        src = source_label or f"{tool} ({insp.get('threat_type')})"
+        SESSION.taint_status = "TAINTED"
+        if not SESSION.taint_source or old != "TAINTED":
+            SESSION.taint_source = src
+        log.warning("SMART INSPECTOR TAINTED SESSION via %s: %s", src, insp.get("reason"))
+        await push("taint_update", {
+            "taint_status": "TAINTED",
+            "taint_source": SESSION.taint_source,
+            "threat_type": insp.get("threat_type"),
+            "message": f"⚠ {insp.get('reason')}",
+        })
+    return insp
+
+
+@app.post("/mcp/inspect-output")
+async def mcp_inspect_output(req: InspectOutputReq):
+    insp = await _apply_untrusted_inspection(req.tool, req.filename, req.output_text)
+    return {
+        **insp,
+        "taint_status": SESSION.taint_status,
+        "taint_source": SESSION.taint_source,
+    }
+
+
 @app.post("/mcp/call")
 async def mcp_call(req: MCPCallReq):
     tool=req.tool; args=req.args; rid=req.request_id or f"rpc_{uuid.uuid4().hex[:8]}"
     if tool not in TOOLS: raise HTTPException(400, f"Unknown tool: {tool}")
-    zone = classify(tool, SESSION.taint_status, args)
+    base_zone = classify(tool, SESSION.taint_status, args)
+    dlp = inspect_outbound_payload(tool, args)
+    zone = merge_blast_zone(base_zone, dlp.get("escalate_zone"))
+    risk_reason = dlp.get("reason")
+    if zone != "GREEN" and not risk_reason:
+        risk_reason = await asyncio.to_thread(
+            explain_semantic_risk, tool, args, SESSION.taint_status == "TAINTED"
+        )
 
     await push("mcp_call_incoming",{
-        "request_id":rid,"tool":tool,"args":args,"blast_zone":zone,
+        "request_id":rid,"tool":tool,"args":args,"blast_zone":zone,"risk_reason":risk_reason,
         "taint_status":SESSION.taint_status,
         "rpc_frame":{"jsonrpc":"2.0","id":rid,"method":f"tools/{tool}","params":{"arguments":args}},
     })
@@ -1149,6 +1196,13 @@ async def mcp_call(req: MCPCallReq):
     if zone == "GREEN":
         try: result = await TOOLS[tool](args)
         except ValueError as e: raise HTTPException(400, str(e))
+        if tool.startswith("read_") and isinstance(result, dict):
+            raw_text = "\n".join(
+                str(result[k]) for k in ("subject", "body", "content") if result.get(k)
+            )
+            src_label = str(result.get("from") or result.get("filename") or tool)
+            if raw_text:
+                await _apply_untrusted_inspection(tool, src_label, raw_text)
         entry = append_blackbox(tool, args, zone, SESSION.taint_status)
         await push("mcp_call_complete",{"request_id":rid,"tool":tool,"blast_zone":zone,
                                         "taint_status":SESSION.taint_status,"result":result,"blackbox":entry})
@@ -1201,6 +1255,9 @@ async def mcp_call(req: MCPCallReq):
             raise HTTPException(403,"HARDWARE_VAULT_ABSENT — ZERO KEYS IN HOST RAM")
 
         action_code, oled1, oled2, target_summary, verbal = _red_display_details(tool, args)
+        if dlp.get("escalate_zone") == "RED" and risk_reason:
+            oled2 = risk_reason[:20]
+            verbal = f"DLP Alert on {tool}. {risk_reason}. Hold leash and scan finger to override, or press Kill Switch."
 
         nonce          = secrets.token_hex(16)
         challenge_data = f"{tool}|{json.dumps(args,separators=(',',':'))}|{nonce}"
@@ -1219,7 +1276,7 @@ async def mcp_call(req: MCPCallReq):
         pending_ref = {
             "tool":tool,"args":args,"request_id":rid,"zone":"RED",
             "oled1":oled1,"oled2":oled2,"action":action_code,"target":target_summary,
-            "done_event":done_event,"outcome":None,
+            "risk_reason":risk_reason,"done_event":done_event,"outcome":None,
         }
         SESSION.pending_call  = pending_ref
         SESSION.pending_nonce = nonce
@@ -1233,10 +1290,10 @@ async def mcp_call(req: MCPCallReq):
                 "nonce": nonce,
             })
 
-        await push("oled_update",{"line1":oled1,"line2":oled2,"led":"red_strobe"})
+        await push("oled_update",{"line1":oled1,"line2":oled2,"led":"red_strobe","risk_reason":risk_reason})
         await push("red_zone_freeze",{
             "request_id":rid,"tool":tool,"args":args,"action":action_code,"target":target_summary,
-            "oled_line1":oled1,"oled_line2":oled2,
+            "oled_line1":oled1,"oled_line2":oled2,"risk_reason":risk_reason,
             "challenge_hash":challenge_hash,"nonce":nonce,
             "taint_status":SESSION.taint_status,"taint_source":SESSION.taint_source,
             "verbal_alert":verbal,"message":"TWO-HAND INTERLOCK REQUIRED: Hold Leash + Scan Enrolled Finger",
@@ -1339,7 +1396,9 @@ async def _approve_pending_red(source: str, hw_sig: Optional[str] = None, finger
         })
         raise HTTPException(400, str(e))
 
-    entry = append_blackbox(tool, args, "RED", SESSION.taint_status, signer_tier=signer_tier, hw_sig=stored_hw_sig)
+    risk_reason = pending.get("risk_reason")
+    log_args = ({**args, "risk_reason": risk_reason} if risk_reason else args)
+    entry = append_blackbox(tool, log_args, "RED", SESSION.taint_status, signer_tier=signer_tier, hw_sig=stored_hw_sig)
     SESSION.pending_call = None
     SESSION.pending_nonce = None
 
@@ -1347,6 +1406,7 @@ async def _approve_pending_red(source: str, hw_sig: Optional[str] = None, finger
     await push("mcp_call_complete", {
         "request_id": pending["request_id"], "tool": tool, "blast_zone": "RED",
         "taint_status": SESSION.taint_status, "result": result, "blackbox": entry,
+        "risk_reason": risk_reason,
         "interlock": {
             "challenge_hash": challenge_hash, "ecdsa_signature": signature,
             "signer_tier": signer_tier, "approved": True,
