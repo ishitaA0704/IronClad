@@ -7,3 +7,6 @@ ironclad_blackbox.db
 ironclad_blackbox.db-journal
 workspace_sandbox/audit_test.txt
 workspace_sandbox/status.txt
+
+ironclad_blackbox.db
+ironclad_blackbox.db-journal
