@@ -4,36 +4,114 @@ Run `python app.py` first, then run this adapter in either:
   - stdio mode (default): `python ironclad_mcp.py`
   - HTTP mode (for ChatGPT Web / tunnels): `python ironclad_mcp.py --transport http --port 8001`
 """
+import os
+import sys
+from pathlib import Path
+
+# ── 1. CWD Independence & Unbuffered UTF-8 STDIO (before third-party imports) ──
+os.environ.setdefault("PYTHONUNBUFFERED", "1")
+os.environ.setdefault("PYTHONIOENCODING", "utf-8")
+
+BASE_DIR = Path(__file__).resolve().parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
+for _stream in (sys.stdin, sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
 import argparse
 import json
-import os
+import logging
 from typing import Optional
+
+logging.basicConfig(level=logging.ERROR, stream=sys.stderr, force=True)
+for _noisy_logger in ("mcp", "httpx", "httpcore", "uvicorn", "anyio"):
+    logging.getLogger(_noisy_logger).setLevel(logging.ERROR)
+
+try:
+    from dotenv import load_dotenv
+
+    _env_file = BASE_DIR / ".env"
+    if _env_file.exists():
+        load_dotenv(dotenv_path=_env_file)
+except Exception as _exc:
+    print(f"[ironclad_mcp] warning: unable to load .env: {_exc}", file=sys.stderr)
 
 import httpx
 from mcp.server.fastmcp import FastMCP
 
-BASE_URL = os.getenv("IRONCLAD_URL", "http://127.0.0.1:8000")
-mcp = FastMCP("IronClad Security Proxy")
+
+def _resolve_base_url() -> str:
+    raw = os.getenv("IRONCLAD_URL", "http://127.0.0.1:8000").strip() or "http://127.0.0.1:8000"
+    # Avoid Windows IPv6 ::1 localhost resolution delays when talking to local IronClad
+    raw = raw.replace("://localhost:", "://127.0.0.1:").replace("://localhost/", "://127.0.0.1/")
+    if raw.endswith("://localhost"):
+        raw = raw[: -len("localhost")] + "127.0.0.1"
+    return raw.rstrip("/")
+
+
+BASE_URL = _resolve_base_url()
+
+_fastmcp_kwargs = {"log_level": "ERROR"}
+try:
+    from mcp.server.fastmcp.server import Settings as _FastMCPSettings
+
+    if "show_banner" in getattr(_FastMCPSettings, "model_fields", {}):
+        _fastmcp_kwargs["show_banner"] = False
+except Exception:
+    pass
+
+mcp = FastMCP("IronClad Security Proxy", **_fastmcp_kwargs)
+_HTTP_TIMEOUT = httpx.Timeout(60.0, connect=5.0)
 
 
 async def _proxy_call(tool: str, args: Optional[dict] = None) -> str:
     """Forward any MCP tool call through the IronClad FastAPI security proxy."""
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT, trust_env=False) as client:
             response = await client.post(
                 f"{BASE_URL}/mcp/call",
                 json={"tool": tool, "args": args or {}},
             )
-        return response.text
+        text = response.text
+        if response.status_code >= 400:
+            try:
+                parsed = response.json()
+                return json.dumps(parsed)
+            except Exception:
+                return json.dumps({
+                    "error": f"IronClad proxy returned HTTP {response.status_code}",
+                    "detail": text[:500],
+                })
+        return text
+    except httpx.ConnectError as exc:
+        return json.dumps({
+            "error": "IronClad proxy is not reachable. Start it with `python app.py`.",
+            "proxy_url": BASE_URL,
+            "detail": str(exc),
+        })
+    except httpx.TimeoutException as exc:
+        return json.dumps({
+            "error": "IronClad proxy request timed out.",
+            "proxy_url": BASE_URL,
+            "detail": str(exc),
+        })
     except httpx.HTTPError as exc:
-        return json.dumps({"error": f"IronClad proxy unavailable: {exc}"})
+        return json.dumps({"error": f"IronClad proxy HTTP error: {exc}"})
+    except Exception as exc:
+        return json.dumps({"error": f"Unexpected IronClad adapter error: {exc}"})
 
 
 @mcp.tool()
 async def ironclad_call(tool: str, args_json: str = "{}") -> str:
     """Call any IronClad-protected MCP tool by name. args_json must be a JSON object."""
     try:
-        args = json.loads(args_json)
+        raw = (args_json or "").strip() or "{}"
+        args = json.loads(raw)
         if not isinstance(args, dict):
             return json.dumps({"error": "args_json must be a JSON object"})
     except json.JSONDecodeError as exc:
