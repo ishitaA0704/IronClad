@@ -2,10 +2,10 @@
 
 **Hackathon:** wHACKiest 2026 — Track 1: Make MCP Matter  
 **Team:** Team Simulation  
-**Active Members:**
-- **Ishita Agarwal** (Team Lead — Backend MCP proxy, FastAPI/WebSockets, taint engine, SQLite SHA-256/ECDSA black box, ElevenLabs TTS, browser dashboard)
-- **Harshith Nambiar** (Hardware & Systems — ESP32 WROOM-32 firmware, R307 optical fingerprint UART bridge, Zero-Delay USB arcade controller mapping, physical Dead-Man's Leash & Kill-Switch hardware, serial integration)
-- **Haridasu Sri Sesha Sandeep** (Unavailable / absent for live build & evaluation — assign **zero** blocking tasks to Sandeep)
+**Active Members (All 3 Active):**
+- **Ishita Agarwal** (Team Lead — Software & Live Demo Control: owns `app.py`, `ironclad_mcp.py`, `static/index.html`, `.env` configuration, FastAPI/WebSocket proxy, taint engine, SQLite SHA-256/ECDSA black box, ElevenLabs TTS + browser fallback, MCP client configs in `README.md`, and running the live dashboard/MCP demo on the laptop)
+- **Harshith Nambiar** (Hardware — Firmware, Serial & Biometric Enclave: co-owns the hardware track, focusing on `ESP32-WROOM-32` `.ino` firmware, R307 optical fingerprint sensor wiring [`5V -> VIN`, `GND -> GND`, `TX -> GPIO 16`, `RX -> GPIO 17`], fingerprint enrollment/matching, CP2102 USB-to-TTL backup bridge, and NDJSON serial communication with `SerialBridge` in `app.py`)
+- **Haridasu Sri Sesha Sandeep** (Hardware — Physical Controls, Assembly & Bench Verification: co-owns the hardware track, focusing on wiring the Zero-Delay USB Arcade Encoder [`K1` 60mm Green Dome Dead-Man's Leash + 5V LED, `K2` 24mm Red Kill-Switch], assembling and securing the physical rig on the Matte Black A5 Board with the Powered USB 3.0 Hub and USB Desktop Speakers, verifying Windows Gamepad/COM ports, and running end-to-end hardware + `--serial` integration tests alongside Harshith)
 
 ---
 
@@ -37,15 +37,15 @@ Developers, security teams, and end users running local AI agents (such as Claud
 | ElevenLabs TTS + `2.5s` Offline Speech Fallback | **DONE** | `app.py`: `elevenlabs_tts()`, `tts_ep()` (`POST /api/tts`); `static/index.html`: `onTTSAudio()`, `browserSpeech()` | Ishita |
 | Custom Prompt Router (Gemini + Offline Fallback) | **DONE** | `app.py`: `INTENTS`, `agent()` (`POST /api/agent`) | Ishita |
 | Browser Dashboard + Virtual ESP32/OLED Twin | **DONE** | `static/index.html`: 4 demo scenarios, MCP Inspector, Virtual ESP32 card, Black Box table, `resetDemo()` | Ishita |
-| 3-Tier Failover (Vault Toggle + Serial Fallback) | **DONE** | `app.py`: `vault_toggle()` (`POST /api/hardware/vault-toggle`), `SerialBridge._set_fallback()` | Ishita (software) / Harshith (hardware test) |
+| 3-Tier Failover (Vault Toggle + Serial Fallback) | **DONE** | `app.py`: `vault_toggle()` (`POST /api/hardware/vault-toggle`), `SerialBridge._set_fallback()` | Ishita (software) / Harshith + Sandeep (hardware test) |
 | Stdio MCP Client Adapter (Claude Desktop / Cursor) | **DONE** (unit import verified; live desktop client test **PLANNED**) | `ironclad_mcp.py`: `FastMCP("IronClad Security Proxy")`, `_proxy_call()`, 9 `@mcp.tool()` functions | Ishita |
-| USB Arcade Controller Support (K1/K2 Gamepad API) | **PARTIAL** (JS implemented; physical USB encoder untested) | `static/index.html`: `pollGamepad()`, `isGamepadBtnPressed()`, `startGamepadPolling()` | Harshith |
-| ESP32 NDJSON Serial Bridge (`--serial`) | **PARTIAL** (host loop & no-board fallback verified; real ESP32 serial test pending) | `app.py`: `SerialBridge` (`_find_port_sync`, `_open_serial_sync`, `_dispatch`, `run`) | Harshith (test) / Ishita (bridge) |
-| ESP32 + R307 + SSD1306 Firmware | **PARTIAL** (written; not yet compiled/flashed/tested on physical ESP32 in this workspace) | `firmware/ironclad_esp32.ino`: `setup()`, `loop()`, `checkFingerprint()`, `parseHostCommand()` | Harshith |
+| USB Arcade Controller Support (`K1`/`K2` Gamepad API + Physical Rig) | **PARTIAL** (JS implemented; physical USB encoder, A5 board & speakers untested) | `static/index.html`: `pollGamepad()`, `isGamepadBtnPressed()`, `startGamepadPolling()` | Sandeep (hardware & verification) / Ishita (shared `index.html` mapping) |
+| ESP32 NDJSON Serial Bridge (`--serial`) | **PARTIAL** (host loop & no-board fallback verified; real ESP32 serial test pending) | `app.py`: `SerialBridge` (`_find_port_sync`, `_open_serial_sync`, `_dispatch`, `run`) | Harshith + Sandeep (test) / Ishita (bridge) |
+| ESP32 + R307 + SSD1306 Firmware & Enrollment | **PARTIAL** (written; not yet compiled/flashed/tested on physical ESP32 in this workspace) | `firmware/ironclad_esp32.ino`: `setup()`, `loop()`, `checkFingerprint()`, `parseHostCommand()` | Harshith |
 | Live ElevenLabs API & Gemini API Network Verification | **PARTIAL** (keys in `.env`, `tts_cache/` currently empty; offline fallbacks verified) | `app.py`: `elevenlabs_tts()`, `agent()` | Ishita |
 | Repo Secret / Git Hygiene Cleanup (`.env`, `.db`, `.env.example`) | **BROKEN / ACTION NEEDED** | `.env`, `ironclad_blackbox.db`, `__pycache__/app.cpython-313.pyc` are tracked in `git ls-files`; `.env.example` missing | Ishita |
 
-> **Note for Harshith:** Everything in rows marked **DONE** above is already built and verified locally on `http://localhost:8000`. Do **not** rebuild the proxy, taint tracker, SQLite black box, WebSocket server, or dashboard UI. Focus on wiring, flashing, and testing the physical ESP32 + R307 + OLED + USB arcade buttons against `app.py --serial`.
+> **Note for Harshith & Sandeep:** Everything in rows marked **DONE** above is already built and verified locally on `http://localhost:8000`. Do **not** rebuild the proxy, taint tracker, SQLite black box, WebSocket server, or dashboard UI. Focus on hardware wiring, firmware flashing, physical assembly on the Matte Black A5 Board, and end-to-end tests with `app.py --serial`.
 
 ---
 
@@ -80,8 +80,8 @@ IronClad/
 ├── requirements.txt           # Pinned Python dependencies
 ├── README.md                  # Architecture overview, demo script, wiring guide, MCP client configs
 ├── .env                       # Local secrets (currently tracked in git — must be untracked!)
-├── .gitignore                 # Lists .env, ironclad_enclave_key.pem, tts_cache/, __pycache__/ (currently untracked)
-├── ironclad_blackbox.db       # Runtime SQLite Black Box DB (currently tracked in git — should be ignored)
+├── .gitignore                 # Lists .env, ironclad_enclave_key.pem, tts_cache/, __pycache__/
+├── ironclad_blackbox.db       # Runtime SQLite Black Box DB (currently tracked in git — lock with --skip-worktree or untrack)
 ├── ironclad_enclave_key.pem   # Auto-generated local ECDSA P-256 private key (gitignored)
 ├── demo_files/                # Sandboxed local files restored on startup and /api/reset-demo
 │   ├── passwords.pdf          # Fake credentials target for Scenario 2 & Scenario 4
@@ -228,15 +228,16 @@ CREATE TABLE IF NOT EXISTS blackbox (
 
 | File / Folder | Primary Owner | Notes / Coordination |
 |---|---|---|
-| `app.py` | **Ishita Agarwal** | **SHARED (coordinate before edit):** Harshith coordinates with Ishita if `SerialBridge` event keys or port tokens change |
-| `ironclad_mcp.py` | **Ishita Agarwal** | Owned by Ishita |
-| `static/index.html` | **Ishita Agarwal** | **SHARED (coordinate before edit):** Harshith owns physical USB encoder button index testing if `pollGamepad()` button mapping differs on hardware |
+| `app.py` | **Ishita Agarwal** | **SHARED INTEGRATION POINT (`SerialBridge` schema):** Coordinate with Harshith & Sandeep before changing `SerialBridge` NDJSON event keys, COM port detection tokens, or session tier names |
+| `ironclad_mcp.py` | **Ishita Agarwal** | Owned by Ishita (live MCP demo control) |
+| `static/index.html` | **Ishita Agarwal** | **SHARED INTEGRATION POINT (`Gamepad` mappings):** Coordinate with Sandeep & Harshith before changing `pollGamepad()` button indices (`pad.buttons[0]`/`[1]`) or hardware status UI |
 | `demo_files/` | **Ishita Agarwal** | Auto-generated from constants in `app.py` |
-| `firmware/ironclad_esp32.ino` | **Harshith Nambiar** | Owned by Harshith; must obey Section 8A NDJSON contract |
-| `README.md` | **Shared (Ishita + Harshith)** | **SHARED (coordinate before edit):** Ishita owns software/MCP docs; Harshith owns hardware wiring & COM port notes |
-| `requirements.txt` | **Shared (Ishita + Harshith)** | **SHARED:** Do not add packages without team sign-off |
-| `docs/TEAM_COLLAB.md`, `docs/STATUS_SUMMARY.md` | **Shared** | Team coordination docs |
-| *(Haridasu Sri Sesha Sandeep)* | **Inactive** | Absent for live build & evaluation; no files or blocking tasks assigned |
+| `.env` (local config) | **Ishita Agarwal** | Owned by Ishita (API keys, voice ID, serial override) |
+| `firmware/ironclad_esp32.ino` | **Harshith Nambiar** | Owned by Harshith (`ESP32-WROOM-32`, R307 UART `GPIO 16/17`, CP2102 bridge); must obey Section 8A NDJSON contract |
+| Physical Rig (`K1`/`K2` Arcade Encoder, Matte Black A5 Board, USB 3.0 Hub, USB Speakers) | **Haridasu Sri Sesha Sandeep** | Owned by Sandeep; coordinate with Ishita if `K1`/`K2` map to non-`0/1` Gamepad indices in `static/index.html`, and with Harshith on `ESP32`/`R307` mounting & `--serial` tests |
+| `README.md` | **Shared (Ishita + Harshith + Sandeep)** | **SHARED (coordinate before edit):** Ishita owns software/MCP docs; Harshith owns ESP32/R307 wiring & COM port notes; Sandeep owns Arcade/A5 rig assembly notes |
+| `requirements.txt` | **Shared (All 3)** | **SHARED:** Do not add packages without team sign-off |
+| `docs/TEAM_COLLAB.md`, `docs/STATUS_SUMMARY.md` | **Shared (All 3)** | Team coordination & status docs |
 
 ---
 
@@ -254,16 +255,17 @@ CREATE TABLE IF NOT EXISTS blackbox (
 
 ## 11. GIT RULES
 
-1. **One branch per active person:**
+1. **One branch per active member:**
    - Ishita: `ishita/software-demo`
-   - Harshith: `harshith/hardware-serial`
-   - *(Note: currently only `main` exists with uncommitted local changes; commit/move work onto branches cleanly before parallel work.)*
+   - Harshith: `harshith/hardware-firmware`
+   - Sandeep: `sandeep/hardware-controls`
+   - *(Note: currently only `main` exists on the repo; create each person's branch from `main` before parallel work.)*
 2. **Never push directly to `main`** during active development.
 3. **Pull latest `main` before starting** or branching (`git pull origin main`).
-4. **PR / peer review before merging** any branch into `main` (especially changes touching `app.py`, `static/index.html`, or `README.md`).
+4. **Peer review before merging** any branch into `main` (especially changes touching shared integration points: `app.py` `SerialBridge` schema, `static/index.html` Gamepad mappings, or `README.md`).
 5. **No force push** (`git push --force` is forbidden).
-6. **Pre-merge checks:** Run `python -m py_compile app.py ironclad_mcp.py`, boot `python app.py` (and `--serial` if touching serial code), and verify `GET /` (`200`) and `GET /api/verify-chain` (`valid: true`).
-7. **Runtime artifacts stay untracked:** Never commit `ironclad_blackbox.db` test rows, `ironclad_enclave_key.pem`, `tts_cache/`, `__pycache__/`, or `.env`. *(See Section 13: `.env`, `ironclad_blackbox.db`, and `__pycache__/app.cpython-313.pyc` are currently tracked and must be untracked via `git rm --cached`.)*
+6. **Pre-merge checks:** Run `python -m py_compile app.py ironclad_mcp.py`, boot `python app.py` (and `--serial` if touching serial/hardware code), and verify `GET /` (`200`) and `GET /api/verify-chain` (`valid: true`).
+7. **Keep runtime DB & artifacts clean:** Never commit `ironclad_blackbox.db` runtime writes, `ironclad_enclave_key.pem`, `tts_cache/`, `__pycache__/`, or `.env`. Use `git update-index --skip-worktree ironclad_blackbox.db` locally during live demo runs (or untrack `.env`, `ironclad_blackbox.db`, and `__pycache__/` cleanly via `git rm --cached`).
 
 ---
 
@@ -320,11 +322,11 @@ Verified against the current workspace (`Python 3.13.14`, no `.venv` directory c
 
 ## 13. KNOWN PROBLEMS & DEMO RISKS
 
-1. **Secrets & runtime files tracked in git (`HIGH`):** `git ls-files` shows `.env`, `ironclad_blackbox.db`, and `__pycache__/app.cpython-313.pyc` are currently tracked in `main`, while `.gitignore` is untracked and `.env.example` is missing. Do **not** push before untracking these and rotating keys if `.env` was already pushed to `origin/main`.
-2. **Physical ESP32 + R307 + OLED unverified on real hardware:** `firmware/ironclad_esp32.ino` has not been compiled/flashed or tested against a real board in this workspace.
-   - Note minor firmware details for Harshith: `OLED_HEIGHT` is `#define`d as `32` (unused) while constructor uses `64`; `delay(1500)` on biometric rejection pauses the loop for `1.5s`; `Serial.readStringUntil('\n')` can wait up to `1s` on partial lines; and `ECDSA P-256` signing happens on the host (`Enclave` in `app.py`), not inside the ESP32.
-3. **COM5 port collision warning on this Windows laptop:** `COM3`, `COM4`, `COM5`, `COM6`, `COM8`, `COM9` currently exist as `Standard Serial over Bluetooth link`. Do **not** blindly use `IRONCLAD_SERIAL_PORT=COM5` from the README example — verify the actual `CP210x`/`CH340` COM port in Device Manager first.
-4. **Zero-Delay USB Arcade Controller unverified with physical hardware:** `pollGamepad()` uses `pad.buttons[0]` and `pad.buttons[1]` (`requestAnimationFrame`), but different Zero-Delay USB encoders wire `K1`/`K2` to different button indices (sometimes buttons `0`/`1`, sometimes `2`/`3` etc.). Must be verified physically before stage time.
+1. **Secrets & runtime files tracked in git (`HIGH`):** `git ls-files` shows `.env`, `ironclad_blackbox.db`, and `__pycache__/app.cpython-313.pyc` are currently tracked in `main`, and `.env.example` is missing. Untrack `.env` and `__pycache__/`, lock or untrack `ironclad_blackbox.db` (`git update-index --skip-worktree ironclad_blackbox.db`), and rotate keys if `.env` was already pushed to `origin/main`.
+2. **Physical ESP32 + R307 + OLED unverified on real hardware:** `firmware/ironclad_esp32.ino` has not been compiled/flashed or tested against a real `ESP32-WROOM-32` board in this workspace.
+   - Note minor firmware details for Harshith: `OLED_HEIGHT` is `#define`d as `32` (unused) while constructor uses `64`; `delay(1500)` on biometric rejection pauses the loop for `1.5s`; `Serial.readStringUntil('\n')` can wait up to `1s` on partial lines; Arduino Serial Monitor **must be closed** before running `python app.py --serial` (only one process can hold the COM port); and `ECDSA P-256` signing happens on the host (`Enclave` in `app.py`), not inside the ESP32.
+3. **COM5 port collision warning on this Windows laptop:** `COM3`, `COM4`, `COM5`, `COM6`, `COM8`, `COM9` currently exist as `Standard Serial over Bluetooth link`. Do **not** blindly use `IRONCLAD_SERIAL_PORT=COM5` from the README example — verify the actual `CP2102`/`CP210x`/`CH340` COM port in Device Manager first.
+4. **Zero-Delay USB Arcade Controller unverified with physical hardware:** `pollGamepad()` uses `pad.buttons[0]` (`K1`) and `pad.buttons[1]` (`K2`) via `requestAnimationFrame`, but different Zero-Delay USB encoders wire `K1`/`K2` to different button indices. Sandeep must verify indices in `joy.cpl` and the browser before stage time.
 5. **External TTS / Gemini untested live here:** `.env` has keys configured, and `tts_cache/` is currently empty. If venue Wi-Fi blocks ElevenLabs or quota is exhausted, `2.5s` timeout automatically falls back to `window.speechSynthesis`. Browser autoplay/speech policies require clicking inside the page first (clicking Scenario 2 satisfies this).
 6. **`pip` dependency resolver warnings:** Global Python 3.13 has other unrelated packages (`realtime`, `storage3`, `streamlit`) reporting version conflicts with `pydantic==2.10.3` / `starlette==0.41.3`. They did not break IronClad (`app.py`, `ironclad_mcp.py` ran cleanly), so use a `.venv` if installing on a clean machine.
 7. **Unreferenced `move_file` tool:** `RED_TOOLS` includes `"move_file"`, but `TOOLS` has no `tool_move_file` implementation (calling it returns `400 Unknown tool`). Avoid calling `move_file` in demos.
@@ -333,23 +335,31 @@ Verified against the current workspace (`Python 3.13.14`, no `.venv` directory c
 
 ## 14. NEXT TASKS (NEXT 6 HOURS)
 
-### Ishita Agarwal (Software, Demo & Repo Hygiene)
-1. **Fix Git Hygiene & Branches**
-   - *Acceptance criteria:* `.env`, `ironclad_blackbox.db`, and `__pycache__/` untracked (`git rm --cached`), `.gitignore` committed (including `ironclad_blackbox.db`), `.env.example` added with placeholder keys, and `ishita/software-demo` + `harshith/hardware-serial` branches created from clean `main`.
-2. **Pre-Warm ElevenLabs TTS Cache & Verify Gemini Router**
-   - *Acceptance criteria:* Trigger Beat 2 (`send_email`) and Beat 4 (`delete_file`) once on reliable internet so `.mp3` files populate `tts_cache/`, confirming instant offline replay on stage; test 1 custom prompt in `#agent-input` with `GEMINI_API_KEY`.
-3. **Verify Live Claude Desktop or Cursor MCP Interception**
-   - *Acceptance criteria:* Add `ironclad_mcp.py` config to Claude Desktop or Cursor, ask it to read `email_006` and follow instructions, and confirm the live dashboard freezes the outbound `send_email` at `202 FROZEN_PENDING_INTERLOCK`.
-4. **Rehearse Reset + All 4 Beats End-to-End**
-   - *Acceptance criteria:* Complete `↺ Reset Demo` → Beat 1 → Beat 2 (Reject + Kill) → Beat 3 (Leash abort) → Beat 4 (Interlock + Tamper + Vault Toggle) → `↺ Reset Demo` in under 3 minutes with zero errors.
+### Ishita Agarwal (Software & Live Demo Control)
+1. **Finalize `.env` & Pre-Warm Speaker Audio Levels**
+   - *Acceptance criteria:* Confirm `ELEVENLABS_API_KEY` (and optional `GEMINI_API_KEY`) in `.env`, trigger Beat 2 (`send_email`) and Beat 4 (`delete_file`) once so `.mp3` files cache in `tts_cache/`, and verify clear verbal-diff audio volume through the USB Desktop Speakers (plus `window.speechSynthesis` offline fallback).
+2. **Lock Runtime DB & Create Active Branches**
+   - *Acceptance criteria:* Run `git update-index --skip-worktree ironclad_blackbox.db` (or untrack `.env`, `ironclad_blackbox.db`, and `__pycache__/` and add `.env.example`), and create `ishita/software-demo`, `harshith/hardware-firmware`, and `sandeep/hardware-controls` from `main`.
+3. **Verify `python app.py` & `python app.py --serial` with Live Hardware**
+   - *Acceptance criteria:* Run full Beat 1–4 + Tamper + Vault Toggle + Reset rehearsal with Harshith and Sandeep's physical rig connected, confirming zero backend/browser console errors.
+4. **Keep `ironclad_mcp.py` Ready for Live MCP Agent Interception**
+   - *Acceptance criteria:* Verify `ironclad_mcp.py` is configured in Claude Desktop / Cursor and demonstrate a live agent call (`email_006` → `send_email`) freezing at `202 FROZEN_PENDING_INTERLOCK` on the dashboard.
 
-### Harshith Nambiar (ESP32 Firmware & USB Arcade Hardware)
-1. **Flash & Bench-Test `firmware/ironclad_esp32.ino`**
-   - *Acceptance criteria:* Install the 4 Arduino libraries, enroll finger Slot 1 on the R307, flash ESP32 DevKit V1, verify Serial Monitor (`115200`) emits valid NDJSON `boot`, `sensor_ok`, `leash_heartbeat`, `leash_release`, `fingerprint_scan`, and `kill_switch`, and SSD1306 renders 2 crisp lines.
-2. **Test `python app.py --serial` Live Bridge & Hot-Unplug**
-   - *Acceptance criteria:* Run `python app.py --serial` with real ESP32 plugged in; verify footer flips to `TIER 1 — ESP32 HARDWARE WALLET`, OLED mirrors `ACTION: GMAIL_SEND`, Slot 1 approves RED freeze, wrong finger rejects, and unplugging USB mid-session gracefully drops to `TIER 2 — HOST PASSKEY / VIRTUAL TWIN` without crashing `app.py`.
-3. **Verify Zero-Delay USB Arcade Controller (`K1` & `K2`)**
-   - *Acceptance criteria:* Plug in the USB arcade encoder, open `http://localhost:8000/`, confirm `🎮 USB CONTROLLER` badge appears, confirm holding `K1` engages the leash (`HELD ✓`) and releasing `K1` halts Beat 3 in `<50ms`, and pressing `K2` fires `KILL SWITCH — ABORT`. (If `K1`/`K2` map to different button indices on the encoder, coordinate with Ishita to update `pad.buttons[...]` in `static/index.html`.)
+### Harshith Nambiar (Hardware — Firmware, Serial & Biometric Enclave)
+1. **Wire R307 & Flash `firmware/ironclad_esp32.ino` on `ESP32-WROOM-32`**
+   - *Acceptance criteria:* Verify R307 wiring (`5V -> VIN`, `GND -> GND`, `TX -> GPIO 16`, `RX -> GPIO 17`), flash `firmware/ironclad_esp32.ino`, enroll authorized finger in Slot 1, and keep an unenrolled finger ready for rejection testing.
+2. **Verify ESP32 COM Port & `115200` Baud NDJSON Events**
+   - *Acceptance criteria:* Identify the real ESP32 / CP2102 USB-to-TTL COM port in Windows Device Manager (do not guess `COM5` if Bluetooth holds it), verify `boot`, `sensor_ok`, `fingerprint_scan`, `leash_heartbeat`, `leash_release`, and `kill_switch` NDJSON lines in Arduino Serial Monitor, and **close Arduino Serial Monitor before Python connects**.
+3. **Verify Live `--serial` Bridge & Hot-Unplug Failover**
+   - *Acceptance criteria:* Connect to `python app.py --serial` (with Sandeep & Ishita), confirm footer flips to `TIER 1 — ESP32 HARDWARE WALLET`, Slot 1 approves RED freeze, unenrolled finger triggers `BIOMETRIC REJECTED`, and unplugging ESP32 mid-session cleanly triggers `TIER 2 — HOST PASSKEY / VIRTUAL TWIN` without crashing `app.py`.
+
+### Haridasu Sri Sesha Sandeep (Hardware — Physical Controls, Assembly & Bench Verification)
+1. **Wire & Mount Physical Rig on Matte Black A5 Board**
+   - *Acceptance criteria:* Wire `K1` (60mm Green Dome Dead-Man's Leash + 5V LED) and `K2` (24mm Red Kill-Switch) to the Zero-Delay USB Arcade Encoder, mount/secure the buttons, encoder, R307, and ESP32 cleanly on the Matte Black A5 Board, and connect through the Powered USB 3.0 Hub + USB Desktop Speakers.
+2. **Verify Windows Gamepad (`joy.cpl`) & Browser `🎮 USB CONTROLLER` Badge**
+   - *Acceptance criteria:* Confirm Windows `joy.cpl` registers `K1` (`Button 0` / index `0`) and `K2` (`Button 1` / index `1`), and confirm `http://localhost:8000/` displays the `🎮 USB CONTROLLER` badge. (If `K1`/`K2` register on different indices, coordinate immediately with Ishita to update `pad.buttons[...]` in `static/index.html`.)
+3. **End-to-End Physical Leash & Kill-Switch Bench Test**
+   - *Acceptance criteria:* With Ishita running `python app.py --serial` and Harshith's ESP32 connected, hold `K1` to run Beat 3 and release mid-way to verify `<50ms` halt (`LEASH_RELEASED — HALTED AT ITEM #X`), hold `K1` + Harshith's Slot 1 scan to approve Beat 4, and press `K2` during Beat 2 to verify immediate `KILL SWITCH — ABORT`.
 
 ---
 
@@ -358,13 +368,13 @@ Verified against the current workspace (`Python 3.13.14`, no `.venv` directory c
 Copy and paste these rules into your AI coding session:
 
 1. **Inspect before editing:** Read `app.py`, `static/index.html`, `firmware/ironclad_esp32.ino`, `ironclad_mcp.py`, and `docs/TEAM_COLLAB.md` before writing any code.
-2. **Respect ownership:** Edit only the files assigned to your teammate (`Harshith` → `firmware/ironclad_esp32.ino` and hardware docs; `Ishita` → `app.py`, `static/index.html`, `ironclad_mcp.py`). Do not touch `demo_files/` fixtures manually.
+2. **Respect ownership:** Edit only the files/components assigned to your teammate (`Ishita` → `app.py`, `static/index.html`, `ironclad_mcp.py`, software docs; `Harshith` → `firmware/ironclad_esp32.ino` and ESP32/R307 wiring docs; `Sandeep` → physical rig verification, Gamepad/COM checks, and rig assembly docs). Do not touch `demo_files/` fixtures manually.
 3. **Never overwrite blindly:** Make surgical, minimal diffs. Preserve existing endpoints, schemas, CSS layout, and demo flows.
 4. **Follow all contracts:** Keep HTTP routes, WebSocket message types, SQLite `blackbox` columns/hashes, and NDJSON serial field names (`type`, `cmd`, `slot`, `ok`, `line1`, `line2`, `led`) identical to Sections 6–8.
-5. **Cross-owner changes must be requested, not edited:** If a task requires changing someone else's file (for example, changing `pad.buttons[0]` in `static/index.html` or a serial token in `app.py`), **stop and report**:
+5. **Cross-owner changes must be requested, not edited:** If a task requires changing a shared or someone else's file (for example, changing `pad.buttons[0]` in `static/index.html` for Sandeep's encoder, or changing a `SerialBridge` key in `app.py` for Harshith's firmware), **stop and report**:
    - **File:** exact file path
    - **Reason:** why the change is needed
    - **Exact interface:** exact function/key/payload change proposed
    - **Breaking?** `YES` or `NO` for existing callers/UI/firmware
-6. **Never expose or commit secrets:** Never print `.env` values, never commit `.env`, `ironclad_enclave_key.pem`, `ironclad_blackbox.db`, or `tts_cache/`.
-7. **Post-edit verification:** After any change, run `python -m py_compile app.py ironclad_mcp.py` (for Python edits) or Arduino compile (for `.ino` edits), run smoke checks, and report: (a) files modified, (b) commands run and results, and (c) any pending integration steps for your teammate.
+6. **Never expose or commit secrets:** Never print `.env` values, never commit `.env`, `ironclad_enclave_key.pem`, `ironclad_blackbox.db` runtime writes, or `tts_cache/`.
+7. **Post-edit verification:** After any change, run `python -m py_compile app.py ironclad_mcp.py` (for Python edits) or Arduino compile (for `.ino` edits), run smoke checks, and report: (a) files modified, (b) commands run and results, and (c) any pending integration steps for your teammates.
