@@ -1,0 +1,3 @@
+# Track 1: Make MCP Matter — IronClad
+Build a local-first security proxy and hardware-enforced approval enclave for Model Context Protocol (MCP) AI agents.
+IronClad intercepts MCP JSON-RPC tool calls in real time, tracks cross-turn session taint from untrusted inputs (such as prompt-injected emails), classifies actions into GREEN, YELLOW, and RED blast zones, enforces out-of-band What-You-See-Is-What-You-Sign (WYSIWYS) verification on an external /oled display with spoken voice warnings, requires physical Dead-Man's Leash + R307 biometric Two-Hand Interlock approval (with 3-tier failover to host passkey/Virtual Twin), and logs every decision to a SHA-256 hash-chained, ECDSA P-256 signed SQLite Black Box.
