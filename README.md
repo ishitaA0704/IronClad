@@ -54,11 +54,11 @@ python scripts/install_hooks.py
 ```
 
 ## Recent wHACKiest Engineering Activity
+- `e92c922` Merge pull request #7 from ishitaA0704/feature/Sandeep
+- `1352bbf` Integrating hardware with software
+- `f974ad6` scribble: update personalized README [skip ci]
+- `aacacec` Merge pull request #6 from ishitaA0704/feature/Sandeep
+- `638e81c` feat(firmware): add verified ESP32-C6 mbedtls P-256 + R307 + tablet rig firmware
+- `4d54aa3` scribble: update personalized README [skip ci]
 - `5ef1ecb` Merge branch 'main' of https://github.com/ishitaA0704/IronClad
 - `a000fff` fix: chatgpt integration
-- `0ab771d` scribble: update personalized README [skip ci]
-- `6de6307` Merge branch 'main' of https://github.com/ishitaA0704/IronClad
-- `fa20dc1` feat: Chatbot integration
-- `004f865` scribble: update personalized README [skip ci]
-- `6d4cd47` Merge pull request #5 from ishitaA0704/feature/brownic1
-- `63df430` Merge pull request #4 from ishitaA0704/feature/Sandeep

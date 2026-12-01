@@ -75,7 +75,7 @@ async def _proxy_call(tool: str, args: Optional[dict] = None) -> str:
         async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT, trust_env=False) as client:
             response = await client.post(
                 f"{BASE_URL}/mcp/call",
-                json={"tool": tool, "args": args or {}},
+                json={"tool": tool, "args": args or {}, "wait": True, "wait_timeout": 45.0},
             )
         text = response.text
         if response.status_code >= 400:

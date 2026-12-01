@@ -268,6 +268,14 @@ class SessionState:
         self.leash_source: Optional[str] = None
         self._last_ws_pulse_ts: float = 0.0
         self._last_touch_ui_ts: float = 0.0
+        prev_pending = getattr(self, "pending_call", None)
+        if prev_pending and prev_pending.get("done_event") and not prev_pending["done_event"].is_set():
+            prev_pending["outcome"] = {
+                "jsonrpc": "2.0", "id": prev_pending.get("request_id"),
+                "status": "ABORTED", "blast_zone": "RED",
+                "message": "Aborted — session reset",
+            }
+            prev_pending["done_event"].set()
         self.pending_call: Optional[dict] = None
         self.pending_nonce: Optional[str] = None
         self.leash_abort_event.set()
@@ -318,13 +326,18 @@ class SerialBridge:
             return override
         try:
             from serial.tools import list_ports
-            for port in list_ports.comports():
-                label = f"{port.device} {port.description} {port.manufacturer}".lower()
-                if any(token in label for token in (
-                    "esp32", "cp210", "ch340", "usb serial", "uart",
-                    "silicon labs", "espressif", "ftdi", "jtag"
-                )):
-                    return port.device
+            ports = list(list_ports.comports())
+            # Prefer dedicated USB-UART bridge chips (e.g., ESP32-C6 CH343 / CP210x) before generic CDC/JTAG
+            preferred = (
+                "ch343", "ch340", "ch34", "cp210", "usb-enhanced-serial",
+                "silicon labs", "uart", "ftdi", "esp32", "espressif"
+            )
+            fallback = ("usb serial", "jtag")
+            for tokens in (preferred, fallback):
+                for port in ports:
+                    label = f"{port.device} {port.description} {port.manufacturer}".lower()
+                    if any(token in label for token in tokens):
+                        return port.device
         except Exception as exc:
             log.warning("Serial port scan unavailable: %s", exc)
         return None
@@ -332,7 +345,7 @@ class SerialBridge:
     @staticmethod
     def _open_serial_sync(port: str):
         import serial
-        return serial.Serial(port, 115200, timeout=0.10, write_timeout=0.25)
+        return serial.Serial(port, 115200, timeout=0.10, write_timeout=1.0)
 
     def _close_serial_sync(self):
         ser = self.ser
@@ -438,6 +451,7 @@ class SerialBridge:
                     await push("security_alert", {"message": f"Invalid hardware HELLO public key: {exc}"})
                     return
                 SESSION.esp32_pubkey = pubkey
+            log.info("ESP32 HELLO (%s, r307=%s, pubkey=%s)", device, message.get("r307"), bool(pubkey))
             SESSION.esp32_device = device
             SESSION.serial_connected = True
             if SESSION.vault_connected:
@@ -482,6 +496,7 @@ class SerialBridge:
 
         if event == "SIGN_RES":
             status = str(message.get("status", "")).upper()
+            log.info("ESP32 SIGN_RES received: status=%s slot=%s", status, message.get("slot"))
             if status == "ABORTED":
                 await kill_switch()
             elif status == "REJECTED":
@@ -888,6 +903,7 @@ app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="stat
 # ─────────────────── Pydantic Models ───────────────────
 class MCPCallReq(BaseModel):
     tool: str; args: dict = {}; request_id: Optional[str] = None
+    wait: bool = False; wait_timeout: float = 45.0
 
 class TTSReq(BaseModel):
     text: str
@@ -1093,10 +1109,23 @@ async def mcp_call(req: MCPCallReq):
         nonce          = secrets.token_hex(16)
         challenge_data = f"{tool}|{json.dumps(args,separators=(',',':'))}|{nonce}"
         challenge_hash = hashlib.sha256(challenge_data.encode()).hexdigest()
-        SESSION.pending_call  = {
+
+        prev_pending = SESSION.pending_call
+        if prev_pending and prev_pending.get("done_event") and not prev_pending["done_event"].is_set():
+            prev_pending["outcome"] = {
+                "jsonrpc": "2.0", "id": prev_pending.get("request_id"),
+                "status": "SUPERSEDED", "blast_zone": "RED",
+                "message": "Superseded by a newer Red-Zone request",
+            }
+            prev_pending["done_event"].set()
+
+        done_event = asyncio.Event()
+        pending_ref = {
             "tool":tool,"args":args,"request_id":rid,"zone":"RED",
             "oled1":oled1,"oled2":oled2,"action":action_code,"target":target_summary,
+            "done_event":done_event,"outcome":None,
         }
+        SESSION.pending_call  = pending_ref
         SESSION.pending_nonce = nonce
 
         if SERIAL_BRIDGE.ser is not None:
@@ -1125,6 +1154,15 @@ async def mcp_call(req: MCPCallReq):
         else:
             await push("tts_audio",{"audio_b64":None,"text":verbal,"source":"browser_fallback"})
 
+        if req.wait:
+            timeout_s = max(1.0, min(float(req.wait_timeout), 55.0))
+            try:
+                await asyncio.wait_for(done_event.wait(), timeout=timeout_s)
+            except asyncio.TimeoutError:
+                pass
+            if pending_ref.get("outcome") is not None:
+                return JSONResponse(status_code=200, content=pending_ref["outcome"])
+
         return JSONResponse(status_code=202, content={
             "jsonrpc":"2.0","id":rid,"status":"FROZEN_PENDING_INTERLOCK",
             "challenge_hash":challenge_hash,"nonce":nonce,
@@ -1135,6 +1173,11 @@ async def mcp_call(req: MCPCallReq):
     raise HTTPException(500,"Classifier error")
 
 # ─────────────────── Hardware Endpoints ───────────────────
+def _resolve_pending_waiter(pending: Optional[dict], outcome: dict) -> None:
+    if pending and pending.get("done_event") and not pending["done_event"].is_set():
+        pending["outcome"] = outcome
+        pending["done_event"].set()
+
 async def _approve_pending_red(source: str, hw_sig: Optional[str] = None, finger_slot: int = 1) -> dict:
     pending = SESSION.pending_call
     if not pending or pending.get("zone") != "RED":
@@ -1192,6 +1235,12 @@ async def _approve_pending_red(source: str, hw_sig: Optional[str] = None, finger
     try:
         result = await TOOLS[tool](args)
     except ValueError as e:
+        SESSION.pending_call = None
+        SESSION.pending_nonce = None
+        _resolve_pending_waiter(pending, {
+            "jsonrpc": "2.0", "id": pending.get("request_id"),
+            "status": "ERROR", "blast_zone": "RED", "error": str(e),
+        })
         raise HTTPException(400, str(e))
 
     entry = append_blackbox(tool, args, "RED", SESSION.taint_status, signer_tier=signer_tier, hw_sig=stored_hw_sig)
@@ -1211,6 +1260,12 @@ async def _approve_pending_red(source: str, hw_sig: Optional[str] = None, finger
         "tool": tool, "challenge_hash": challenge_hash, "signature": signature,
         "signer_tier": signer_tier,
         "message": f"✅ Two-Hand Interlock approved ({signer_tier}). '{tool}' signed & logged.",
+    })
+    _resolve_pending_waiter(pending, {
+        "jsonrpc": "2.0", "id": pending["request_id"],
+        "status": "APPROVED", "blast_zone": "RED",
+        "tool": tool, "signer_tier": signer_tier,
+        "result": result, "blackbox": entry,
     })
     return {
         "status": "APPROVED", "tool": tool, "challenge_hash": challenge_hash,
@@ -1239,6 +1294,11 @@ async def kill_switch():
     pending=SESSION.pending_call
     SESSION.pending_call=None; SESSION.pending_nonce=None
     SESSION.leash_abort_event.set()
+    _resolve_pending_waiter(pending, {
+        "jsonrpc": "2.0", "id": pending.get("request_id") if pending else None,
+        "status": "ABORTED", "blast_zone": "RED",
+        "message": "Aborted by physical Hardware Kill-Switch. No action was executed.",
+    })
     await push("oled_update",{"line1":"KILL SWITCH","line2":"ACTIVATED","led":"off"})
     await push("kill_switch_activated",{"aborted_tool":pending["tool"] if pending else None,
                                          "message":"⛔ Kill Switch — pending operation aborted"})
@@ -1249,9 +1309,15 @@ async def vault_toggle():
     SESSION.vault_connected = not SESSION.vault_connected
     state="CONNECTED" if SESSION.vault_connected else "DISCONNECTED"
     if not SESSION.vault_connected:
+        pending = SESSION.pending_call
         SESSION.pending_call = None
         SESSION.pending_nonce = None
         SESSION.leash_abort_event.set()
+        _resolve_pending_waiter(pending, {
+            "jsonrpc": "2.0", "id": pending.get("request_id") if pending else None,
+            "status": "ABORTED", "blast_zone": "RED",
+            "message": "Aborted — Hardware Vault disconnected (Tier 3 fail-closed).",
+        })
         SESSION.hardware_tier = "TIER 3 — VAULT ABSENT (FAIL-CLOSED)"
         tier_msg = "USB Vault unplugged — Tier 3 Fail-Closed Lock (ZERO KEYS IN HOST RAM)"
     else:
