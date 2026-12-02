@@ -57,11 +57,11 @@ python scripts/install_hooks.py
 ```
 
 ## Recent wHACKiest Engineering Activity
+- `becf1ee` Merge pull request #9 from ishitaA0704/feature/browniec2
+- `61e80b9` whack: add 13 files (settings.json)
+- `72bd21c` scribble: update personalized README [skip ci]
+- `e6c7ed1` Merge branch 'main' of https://github.com/ishitaA0704/IronClad
+- `c7fc410` feat: add content-aware prompt-injection and DLP payload inspector with adversarial tests
+- `7a4c0af` scribble: update personalized README [skip ci]
 - `358d018` Merge branch 'main' of https://github.com/ishitaA0704/IronClad
 - `0d00259` feat: add audit json export and mcp client configurator
-- `3037053` whack: add audit chain verifier, taint recovery, and security tests
-- `ffcf0cd` scribble: update personalized README [skip ci]
-- `de93977` whack: add native protected windows desktop folder tools
-- `4930441` scribble: update personalized README [skip ci]
-- `580c172` Merge branch 'main' of https://github.com/ishitaA0704/IronClad
-- `b399b35` unbreak: untrack runtime sqlite audit database

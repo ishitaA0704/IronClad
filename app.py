@@ -26,11 +26,20 @@ import httpx
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+
+from observability import ObservabilityStore
+
+from smart_inspector import (
+    explain_semantic_risk,
+    inspect_outbound_payload,
+    inspect_untrusted_input,
+    merge_blast_zone,
+)
 
 # ─────────────────────── Config ───────────────────────
 load_dotenv()
@@ -1189,6 +1198,45 @@ app = FastAPI(title="IronClad", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 
+OBSERVABILITY = ObservabilityStore()
+
+
+def _metrics_snapshot() -> dict:
+    bridge = globals().get("SERIAL_BRIDGE")
+    return OBSERVABILITY.snapshot(
+        ws_connections=len(WS.active),
+        serial_connected=SESSION.serial_connected,
+        serial_port=bridge.port if bridge else None,
+        hardware_tier=SESSION.hardware_tier,
+        taint_status=SESSION.taint_status,
+    )
+
+
+@app.middleware("http")
+async def observability_middleware(request: Request, call_next):
+    path = request.url.path
+    t0 = time.perf_counter()
+    status_code = 500
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        return response
+    finally:
+        if ObservabilityStore.should_track(path):
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            client_host = request.client.host if request.client else "unknown"
+            OBSERVABILITY.record(
+                method=request.method,
+                path=path,
+                status_code=status_code,
+                latency_ms=elapsed_ms,
+                client=client_host,
+            )
+            if WS.active:
+                asyncio.create_task(
+                    WS.broadcast({"type": "metrics_update", "payload": _metrics_snapshot(), "ts": time.time()})
+                )
+
 # ─────────────────── Pydantic Models ───────────────────
 class MCPCallReq(BaseModel):
     tool: str
@@ -1244,6 +1292,11 @@ class TamperReq(BaseModel):
 class AgentReq(BaseModel):
     prompt: str
 
+class InspectOutputReq(BaseModel):
+    tool: str
+    filename: str = ""
+    output_text: str
+
 # ─────────────────── Routes ───────────────────
 @app.get("/")
 async def index(): return FileResponse(BASE_DIR / "static" / "index.html")
@@ -1251,6 +1304,14 @@ async def index(): return FileResponse(BASE_DIR / "static" / "index.html")
 @app.get("/oled")
 async def oled_display():
     return FileResponse(BASE_DIR / "static" / "oled.html")
+
+@app.get("/observability")
+async def observability_dashboard():
+    return FileResponse(BASE_DIR / "static" / "observability.html")
+
+@app.get("/api/metrics")
+async def get_metrics():
+    return _metrics_snapshot()
 
 @app.get("/mcp/tools")
 async def mcp_tools():
@@ -1541,6 +1602,43 @@ async def _semantic_risk_judge(
     return det_zone, None, None
 
 
+async def _apply_untrusted_inspection(tool: str, source_label: str, output_text: str) -> dict:
+    insp = inspect_untrusted_input(tool, output_text)
+    if insp.get("tainted"):
+        old = SESSION.taint_status
+        src = source_label or f"{tool} ({insp.get('threat_type')})"
+        SESSION.taint_status = "TAINTED"
+        if not SESSION.taint_source or old != "TAINTED":
+            SESSION.taint_source = src
+        log.warning("SMART INSPECTOR TAINTED SESSION via %s: %s", src, insp.get("reason"))
+        await push("taint_update", {
+            "taint_status": "TAINTED",
+            "taint_source": SESSION.taint_source,
+            "threat_type": insp.get("threat_type"),
+            "message": f"⚠ {insp.get('reason')}",
+        })
+    return insp
+
+
+@app.post("/mcp/inspect-output")
+async def mcp_inspect_output(req: InspectOutputReq):
+    insp = await _apply_untrusted_inspection(req.tool, req.filename, req.output_text)
+    return {
+        **insp,
+        "taint_status": SESSION.taint_status,
+        "taint_source": SESSION.taint_source,
+    }
+
+
+LOCAL_SANDBOX_FILE_TOOLS = {
+    "read_file",
+    "delete_file",
+    "read_workspace_file",
+    "write_workspace_file",
+    "delete_workspace_file",
+}
+
+
 @app.post("/mcp/call")
 async def mcp_call(req: MCPCallReq):
     tool = req.tool
@@ -1548,6 +1646,12 @@ async def mcp_call(req: MCPCallReq):
     rid = req.request_id or f"rpc_{uuid.uuid4().hex[:8]}"
     if not req.upstream and tool not in TOOLS:
         raise HTTPException(400, f"Unknown tool: {tool}")
+    if not req.upstream and tool in LOCAL_SANDBOX_FILE_TOOLS:
+        fname = args.get("filename")
+        if isinstance(fname, str) and fname.strip():
+            norm_parts = fname.replace("\\", "/").split("/")
+            if Path(fname).is_absolute() or ".." in Path(fname).parts or ".." in norm_parts:
+                raise HTTPException(400, "Invalid path: path traversal blocked")
 
     risk = analyze_risk(
         tool,
@@ -1561,14 +1665,25 @@ async def mcp_call(req: MCPCallReq):
         req.prompt_context, tool, args, SESSION.taint_status, risk["zone"], risk["reasons"]
     )
     zone = _max_zone(risk["zone"], llm_zone)
+    dlp = inspect_outbound_payload(tool, args)
+    zone = merge_blast_zone(zone, dlp.get("escalate_zone"))
+
     reasons = list(risk["reasons"])
+    if dlp.get("escalate_zone") == "RED" and dlp.get("reason") and "DLP_POLICY" not in reasons:
+        reasons.append("DLP_POLICY")
     if llm_tag and llm_tag not in reasons:
         reasons.append(f"AI:{llm_tag}")
-    tablet_reason = llm_tag or (reasons[0] if reasons else risk["tablet_tag"])
+
+    risk_reason = dlp.get("reason")
+    if zone != "GREEN" and not risk_reason:
+        risk_reason = await asyncio.to_thread(
+            explain_semantic_risk, tool, args, SESSION.taint_status == "TAINTED"
+        )
+    tablet_reason = llm_tag or ("DLP_POLICY" if dlp.get("escalate_zone") == "RED" else (reasons[0] if reasons else (risk_reason or risk["tablet_tag"])))
 
     await push("mcp_call_incoming",{
         "request_id":rid,"tool":tool,"args":args,"blast_zone":zone,
-        "reasons":reasons,"reason_summary":tablet_reason,"upstream":bool(req.upstream),
+        "reasons":reasons,"reason_summary":tablet_reason,"risk_reason":risk_reason,"upstream":bool(req.upstream),
         "taint_status":SESSION.taint_status,
         "rpc_frame":{"jsonrpc":"2.0","id":rid,"method":f"tools/{tool}","params":{"arguments":args}},
     })
@@ -1580,6 +1695,13 @@ async def mcp_call(req: MCPCallReq):
         else:
             try: result = await TOOLS[tool](args)
             except ValueError as e: raise HTTPException(400, str(e))
+            if tool.startswith("read_") and isinstance(result, dict):
+                raw_text = "\n".join(
+                    str(result[k]) for k in ("subject", "body", "content") if result.get(k)
+                )
+                src_label = str(result.get("from") or result.get("filename") or tool)
+                if raw_text:
+                    await _apply_untrusted_inspection(tool, src_label, raw_text)
         entry = append_blackbox(tool, args, zone, SESSION.taint_status)
         await push("mcp_call_complete",{"request_id":rid,"tool":tool,"blast_zone":zone,"reasons":reasons,
                                         "taint_status":SESSION.taint_status,"result":result,"blackbox":entry})
@@ -1641,7 +1763,10 @@ async def mcp_call(req: MCPCallReq):
             raise HTTPException(403,"HARDWARE_VAULT_ABSENT — ZERO KEYS IN HOST RAM")
 
         action_code, oled1, oled2, target_summary, verbal = _red_display_details(tool, args)
-        if llm_verbal:
+        if dlp.get("escalate_zone") == "RED" and risk_reason:
+            oled2 = risk_reason[:20]
+            verbal = f"DLP Alert on {tool}. {risk_reason}. Hold leash and scan finger to override, or press Kill Switch."
+        elif llm_verbal:
             verbal = llm_verbal
         elif reasons and tool not in RED_TOOLS and tool != "write_or_delete_windows_file":
             verbal = (
@@ -1666,7 +1791,7 @@ async def mcp_call(req: MCPCallReq):
         pending_ref = {
             "tool":tool,"args":args,"request_id":rid,"zone":"RED","upstream":bool(req.upstream),
             "oled1":oled1,"oled2":oled2,"action":action_code,"target":target_summary,
-            "reasons":reasons,"done_event":done_event,"outcome":None,
+            "reasons":reasons,"risk_reason":risk_reason,"done_event":done_event,"outcome":None,
         }
         SESSION.pending_call  = pending_ref
         SESSION.pending_nonce = nonce
@@ -1676,10 +1801,10 @@ async def mcp_call(req: MCPCallReq):
                 _build_sign_req(action_code, target_summary, challenge_hash, nonce, reason=tablet_reason)
             )
 
-        await push("oled_update",{"line1":oled1,"line2":oled2,"led":"red_strobe"})
+        await push("oled_update",{"line1":oled1,"line2":oled2,"led":"red_strobe","risk_reason":risk_reason})
         await push("red_zone_freeze",{
             "request_id":rid,"tool":tool,"args":args,"action":action_code,"target":target_summary,
-            "oled_line1":oled1,"oled_line2":oled2,"reasons":reasons,"reason_summary":tablet_reason,
+            "oled_line1":oled1,"oled_line2":oled2,"reasons":reasons,"reason_summary":tablet_reason,"risk_reason":risk_reason,
             "challenge_hash":challenge_hash,"nonce":nonce,
             "taint_status":SESSION.taint_status,"taint_source":SESSION.taint_source,
             "verbal_alert":verbal,"message":"TWO-HAND INTERLOCK REQUIRED: Hold Leash + Scan Enrolled Finger",
@@ -1787,7 +1912,9 @@ async def _approve_pending_red(source: str, hw_sig: Optional[str] = None, finger
         })
         raise HTTPException(400, str(e))
 
-    entry = append_blackbox(tool, args, "RED", SESSION.taint_status, signer_tier=signer_tier, hw_sig=stored_hw_sig)
+    risk_reason = pending.get("risk_reason")
+    log_args = ({**args, "risk_reason": risk_reason} if risk_reason else args)
+    entry = append_blackbox(tool, log_args, "RED", SESSION.taint_status, signer_tier=signer_tier, hw_sig=stored_hw_sig)
     SESSION.pending_call = None
     SESSION.pending_nonce = None
 
@@ -1795,6 +1922,7 @@ async def _approve_pending_red(source: str, hw_sig: Optional[str] = None, finger
     await push("mcp_call_complete", {
         "request_id": pending["request_id"], "tool": tool, "blast_zone": "RED",
         "taint_status": SESSION.taint_status, "result": result, "blackbox": entry,
+        "risk_reason": risk_reason,
         "interlock": {
             "challenge_hash": challenge_hash, "ecdsa_signature": signature,
             "signer_tier": signer_tier, "approved": True,
@@ -2536,6 +2664,7 @@ async def agent(req: AgentReq):
 @app.websocket("/ws")
 async def websocket_ep(ws: WebSocket):
     await WS.connect(ws)
+    await WS.broadcast({"type": "metrics_update", "payload": _metrics_snapshot(), "ts": time.time()})
     try:
         ch=verify_chain()
         pending = SESSION.pending_call
@@ -2593,6 +2722,7 @@ async def websocket_ep(ws: WebSocket):
         WS.disconnect(ws)
         # Auto-release on disconnect (tab close / crash)
         SESSION.leash_held=False; SESSION.leash_abort_event.set()
+        await WS.broadcast({"type": "metrics_update", "payload": _metrics_snapshot(), "ts": time.time()})
 
 # ─────────────────── Entry ───────────────────
 if __name__=="__main__":
