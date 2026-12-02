@@ -320,13 +320,83 @@ class ConnectionManager:
 
 WS = ConnectionManager()
 
+def _build_tab_log(zone: str, tool: str, detail: str = "", why: str = "") -> dict:
+    """Build a compact NDJSON TAB_LOG frame (<240B) for the ESP32->Tablet serial feed."""
+    clean = lambda s, n: re.sub(r"\s+", " ", "".join(ch if 32 <= ord(ch) < 127 and ch not in "\"'" else " " for ch in str(s or ""))).strip()[:n]
+    frame = {"type": "TAB_LOG", "zone": clean(zone, 12), "tool": clean(tool, 36)}
+    d = clean(detail, 56)
+    w = clean(why, 72)
+    if d:
+        frame["detail"] = d
+    if w:
+        frame["why"] = w
+    return frame
+
+
 async def push(event: str, payload: dict):
-    # Mirror dashboard OLED/LED updates to a connected ESP32 without ever
-    # blocking the FastAPI event loop.
+    # Mirror dashboard OLED/LED and live security telemetry to a connected ESP32
+    # without ever blocking the FastAPI event loop.
     bridge = globals().get("SERIAL_BRIDGE")
-    if bridge and event == "oled_update":
-        bridge.send({"cmd": "oled_update", "line1": payload.get("line1", "IRONCLAD"),
-                     "line2": payload.get("line2", ""), "led": payload.get("led", "green")})
+    if bridge and getattr(bridge, "ser", None) is not None:
+        if event == "oled_update":
+            bridge.send({"cmd": "oled_update", "line1": payload.get("line1", "IRONCLAD"),
+                         "line2": payload.get("line2", ""), "led": payload.get("led", "green")})
+        elif event == "taint_update" and payload.get("taint_status") == "TAINTED":
+            bridge.send(_build_tab_log(
+                "TAINT",
+                payload.get("taint_source") or "untrusted_input",
+                "SESSION TAINTED",
+                payload.get("message") or "Untrusted content tainted session",
+            ))
+        elif event == "leash_required":
+            reasons = payload.get("reasons") or []
+            bridge.send(_build_tab_log(
+                "YELLOW",
+                payload.get("tool") or "tool",
+                "HOLD LEASH (GPIO2)",
+                ", ".join(reasons) if reasons else (payload.get("message") or "Leash required"),
+            ))
+        elif event == "mcp_call_blocked":
+            reasons = payload.get("reasons") or []
+            bridge.send(_build_tab_log(
+                "BLOCK",
+                payload.get("tool") or "tool",
+                "EXECUTION BLOCKED",
+                payload.get("message") or ", ".join(reasons),
+            ))
+        elif event == "leash_released":
+            bridge.send(_build_tab_log(
+                "ABORT",
+                "leash_released",
+                "BULK OP HALTED",
+                payload.get("message") or "Dead-Man Leash released",
+            ))
+        elif event == "interlock_failed":
+            bridge.send(_build_tab_log(
+                "ABORT",
+                "interlock",
+                "SCAN REJECTED",
+                payload.get("message") or "Hold Leash (GPIO2) while scanning finger",
+            ))
+        elif event == "kill_switch_activated":
+            aborted = payload.get("aborted_tool")
+            if aborted:
+                bridge.send(_build_tab_log(
+                    "ABORT",
+                    aborted,
+                    "KILLED BY USER",
+                    payload.get("message") or "Hardware/UI Kill Switch activated",
+                ))
+        elif event == "mcp_call_complete":
+            zone = payload.get("blast_zone", "GREEN")
+            if zone == "YELLOW":
+                reasons = payload.get("reasons") or []
+                why = ", ".join(reasons) if reasons else "Completed under Dead-Man Leash"
+                res = payload.get("result")
+                tgt = ""
+                if isinstance(res, dict):
+                    tgt = res.get("status") or res.get("filename") or ""
+                bridge.send(_build_tab_log("YELLOW", payload.get("tool") or "tool", tgt, why))
     await WS.broadcast({"type": event, "payload": payload, "ts": time.time()})
 
 
@@ -1554,6 +1624,9 @@ def _extract_json_object(raw_text: str) -> Optional[dict]:
     return None
 
 
+_GEMINI_DISABLED = False
+
+
 async def _semantic_risk_judge(
     prompt_context: Optional[str],
     tool: str,
@@ -1563,7 +1636,8 @@ async def _semantic_risk_judge(
     det_reasons: list[str],
 ) -> tuple[str, Optional[str], Optional[str]]:
     """Monotonic LLM semantic classifier (can only escalate risk, never downgrade RED)."""
-    if not GEMINI_API_KEY:
+    global _GEMINI_DISABLED
+    if not GEMINI_API_KEY or _GEMINI_DISABLED:
         return det_zone, None, None
     if det_zone == "RED" and not prompt_context:
         return "RED", None, None
@@ -1581,11 +1655,15 @@ async def _semantic_risk_judge(
         async def _call():
             async with httpx.AsyncClient(timeout=httpx.Timeout(1.8)) as c:
                 return await c.post(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={GEMINI_API_KEY}",
+                    f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}",
                     json={"contents": [{"parts": [{"text": body}]}]},
                 )
 
         resp = await asyncio.wait_for(_call(), timeout=1.8)
+        if resp.status_code in (400, 401, 403, 404):
+            _GEMINI_DISABLED = True
+            log.warning("Gemini API returned HTTP %s — disabling live Gemini calls and using offline ThreatEngine v3.0", resp.status_code)
+            return det_zone, None, None
         if resp.status_code == 200:
             raw = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
             parsed = _extract_json_object(raw)
@@ -1630,6 +1708,17 @@ async def mcp_inspect_output(req: InspectOutputReq):
     }
 
 
+def _log_decision(status: str, tool: str, args: dict, why: str = "", prompt_ctx: Optional[str] = None) -> None:
+    args_preview = _sanitize_serial_text(json.dumps(args or {}, separators=(",", ":")), 120)
+    parts = [f"[IronClad] {status} | tool={tool} | args={args_preview}"]
+    if why:
+        parts.append(f"why={why}")
+    if prompt_ctx:
+        parts.append(f"prompt={_sanitize_serial_text(prompt_ctx, 80)}")
+    parts.append(f"taint={SESSION.taint_status}")
+    log.info(" | ".join(parts))
+
+
 LOCAL_SANDBOX_FILE_TOOLS = {
     "read_file",
     "delete_file",
@@ -1645,12 +1734,18 @@ async def mcp_call(req: MCPCallReq):
     args = req.args
     rid = req.request_id or f"rpc_{uuid.uuid4().hex[:8]}"
     if not req.upstream and tool not in TOOLS:
+        _log_decision("BLOCKED_400", tool, args, why="Unknown tool", prompt_ctx=req.prompt_context)
+        if SERIAL_BRIDGE.ser is not None:
+            SERIAL_BRIDGE.send(_build_tab_log("BLOCK", tool, "HTTP 400 BLOCKED", "Unknown tool"))
         raise HTTPException(400, f"Unknown tool: {tool}")
     if not req.upstream and tool in LOCAL_SANDBOX_FILE_TOOLS:
         fname = args.get("filename")
         if isinstance(fname, str) and fname.strip():
             norm_parts = fname.replace("\\", "/").split("/")
             if Path(fname).is_absolute() or ".." in Path(fname).parts or ".." in norm_parts:
+                _log_decision("BLOCKED_400", tool, args, why="Path traversal blocked", prompt_ctx=req.prompt_context)
+                if SERIAL_BRIDGE.ser is not None:
+                    SERIAL_BRIDGE.send(_build_tab_log("BLOCK", tool, "HTTP 400 BLOCKED", f"Path traversal blocked ({fname})"))
                 raise HTTPException(400, "Invalid path: path traversal blocked")
 
     risk = analyze_risk(
@@ -1676,9 +1771,14 @@ async def mcp_call(req: MCPCallReq):
 
     risk_reason = dlp.get("reason")
     if zone != "GREEN" and not risk_reason:
-        risk_reason = await asyncio.to_thread(
-            explain_semantic_risk, tool, args, SESSION.taint_status == "TAINTED"
-        )
+        if reasons and _GEMINI_DISABLED:
+            risk_reason = ", ".join(reasons[:3])
+        else:
+            risk_reason = await asyncio.to_thread(
+                explain_semantic_risk, tool, args, SESSION.taint_status == "TAINTED"
+            )
+            if reasons and (not risk_reason or risk_reason.startswith("Policy gate for ")):
+                risk_reason = ", ".join(reasons[:3])
     tablet_reason = llm_tag or ("DLP_POLICY" if dlp.get("escalate_zone") == "RED" else (reasons[0] if reasons else (risk_reason or risk["tablet_tag"])))
 
     await push("mcp_call_incoming",{
@@ -1703,13 +1803,16 @@ async def mcp_call(req: MCPCallReq):
                 if raw_text:
                     await _apply_untrusted_inspection(tool, src_label, raw_text)
         entry = append_blackbox(tool, args, zone, SESSION.taint_status)
+        _log_decision("GREEN_ALLOWED", tool, args, why="Safe policy check passed", prompt_ctx=req.prompt_context)
         await push("mcp_call_complete",{"request_id":rid,"tool":tool,"blast_zone":zone,"reasons":reasons,
                                         "taint_status":SESSION.taint_status,"result":result,"blackbox":entry})
         return {"jsonrpc":"2.0","id":rid,"status":"ALLOWED","result":result,"blast_zone":zone,"reasons":reasons}
 
     # ── YELLOW ────────────────────────────────────────────────────
     if zone == "YELLOW":
+        why_yellow = risk_reason or ", ".join(reasons) or "Medium-risk / bulk operation"
         if not SESSION.leash_held:
+            _log_decision("YELLOW_PAUSED_428", tool, args, why=f"Leash not held ({why_yellow})", prompt_ctx=req.prompt_context)
             await push("leash_required",{"request_id":rid,"tool":tool,"args":args,"reasons":reasons,
                                          "message":"Hold the Dead-Man's Leash to run bulk or medium-risk operations"})
             raise HTTPException(428,"LEASH_NOT_HELD — Hold the Dead-Man's Leash to proceed")
@@ -1754,13 +1857,17 @@ async def mcp_call(req: MCPCallReq):
 
     # ── RED ───────────────────────────────────────────────────────
     if zone == "RED":
+        why_red = risk_reason or ", ".join(reasons) or tablet_reason or "High-risk operation"
         if not SESSION.vault_connected:
+            _log_decision("RED_BLOCKED_403", tool, args, why=f"Hardware Vault absent ({why_red})", prompt_ctx=req.prompt_context)
             await push("oled_update",{"line1":"VAULT ABSENT","line2":"FAIL-CLOSED LOCK","led":"red_strobe"})
             await push("mcp_call_blocked",{
                 "request_id":rid,"tool":tool,"blast_zone":zone,"reasons":reasons,
                 "message":"HARDWARE_VAULT_ABSENT — ZERO KEYS IN HOST RAM",
             })
             raise HTTPException(403,"HARDWARE_VAULT_ABSENT — ZERO KEYS IN HOST RAM")
+
+        _log_decision("RED_STOPPED_202", tool, args, why=why_red, prompt_ctx=req.prompt_context)
 
         action_code, oled1, oled2, target_summary, verbal = _red_display_details(tool, args)
         if dlp.get("escalate_zone") == "RED" and risk_reason:
@@ -1915,6 +2022,7 @@ async def _approve_pending_red(source: str, hw_sig: Optional[str] = None, finger
     risk_reason = pending.get("risk_reason")
     log_args = ({**args, "risk_reason": risk_reason} if risk_reason else args)
     entry = append_blackbox(tool, log_args, "RED", SESSION.taint_status, signer_tier=signer_tier, hw_sig=stored_hw_sig)
+    _log_decision("RED_APPROVED", tool, args, why=f"Signed by {source} ({signer_tier}, slot={finger_slot})")
     SESSION.pending_call = None
     SESSION.pending_nonce = None
 
@@ -1964,6 +2072,8 @@ async def fingerprint_scan(req: FingerReq):
 @app.post("/api/hardware/kill-switch")
 async def kill_switch():
     pending=SESSION.pending_call
+    if pending:
+        _log_decision("KILL_SWITCH_ABORTED", pending["tool"], pending.get("args", {}), why="Aborted by Hardware Kill-Switch")
     SESSION.pending_call=None; SESSION.pending_nonce=None
     SESSION.leash_abort_event.set()
     _resolve_pending_waiter(pending, {

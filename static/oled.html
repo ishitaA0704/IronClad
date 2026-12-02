@@ -42,7 +42,7 @@
     width: 100%;
     max-width: 980px;
     height: 100%;
-    max-height: 680px;
+    max-height: 760px;
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 20px;
@@ -50,7 +50,8 @@
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    padding: clamp(18px, 3vw, 34px);
+    gap: 12px;
+    padding: clamp(16px, 2.5vw, 28px);
     transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
   }
   .shell.state-green {
@@ -211,6 +212,75 @@
     padding-top: 4px;
     border-top: 1px solid #E5E7EB;
   }
+  .reason-line {
+    font-size: clamp(11px, 1.4vw, 13px);
+    font-weight: 700;
+    color: #991B1B;
+    background: #FEF2F2;
+    border: 1px solid #FECACA;
+    border-radius: 8px;
+    padding: 6px 10px;
+  }
+  .activity-panel {
+    border-top: 1px solid var(--border);
+    padding-top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 155px;
+  }
+  .activity-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+    text-transform: uppercase;
+  }
+  .activity-list {
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding-right: 2px;
+  }
+  .act-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 11px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: #FAFAFB;
+    border: 1px solid #E5E7EB;
+    text-align: left;
+  }
+  .act-row.zone-RED { background: #FEF2F2; border-color: #FECACA; }
+  .act-row.zone-YELLOW { background: #FFFBEB; border-color: #FDE68A; }
+  .act-row.zone-GREEN { background: #F0FDF4; border-color: #BBF7D0; }
+  .act-badge {
+    font-weight: 800;
+    font-size: 10px;
+    padding: 2px 6px;
+    border-radius: 5px;
+    flex-shrink: 0;
+  }
+  .zone-RED .act-badge { background: #DC2626; color: #FFFFFF; }
+  .zone-YELLOW .act-badge { background: #D97706; color: #FFFFFF; }
+  .zone-GREEN .act-badge { background: #16A34A; color: #FFFFFF; }
+  .act-main {
+    flex: 1;
+    color: #111827;
+    word-break: break-word;
+  }
+  .act-time {
+    color: #6B7280;
+    font-size: 10px;
+    flex-shrink: 0;
+  }
 
   .footer {
     display: flex;
@@ -249,11 +319,22 @@
       <div id="oled-l2" class="line2 mono">ZERO TOUCH MODE</div>
 
       <div id="meta-box" class="meta-box mono">
-        <div><strong>TAINT:</strong> <span id="meta-taint">—</span> &nbsp;|&nbsp; <strong>SOURCE:</strong> <span id="meta-source">none</span></div>
+        <div id="meta-reason" class="reason-line">WHY STOPPED: —</div>
+        <div><strong>TOOL:</strong> <span id="meta-tool">—</span> &nbsp;|&nbsp; <strong>TAINT:</strong> <span id="meta-taint">—</span> &nbsp;|&nbsp; <strong>SOURCE:</strong> <span id="meta-source">none</span></div>
         <div class="hash-line">SHA-256 CHALLENGE: <span id="meta-hash">—</span></div>
         <div class="prompt-bar">HOLD LEASH + SCAN ENROLLED FINGER TO APPROVE &nbsp;|&nbsp; PRESS KILL SWITCH TO ABORT</div>
       </div>
     </main>
+
+    <section class="activity-panel mono" aria-label="Live Interception Feed">
+      <div class="activity-head">
+        <span>Live Interception Log (What Ran / Stopped &amp; Why)</span>
+        <span id="act-count">0 events</span>
+      </div>
+      <div id="activity-list" class="activity-list">
+        <div class="act-row"><span class="act-badge" style="background:#E5E7EB;color:#374151;">IDLE</span><span class="act-main">Waiting for MCP tool calls from Claude, Agent, or Demo Beats…</span></div>
+      </div>
+    </section>
 
     <footer class="footer mono">
       <div>WHAT YOU SEE IS WHAT YOU SIGN</div>
@@ -305,15 +386,66 @@ function renderIdle() {
   document.getElementById('meta-box').classList.remove('visible');
 }
 
+let activityItems = [];
+
+function formatArgsPreview(args) {
+  if (!args || typeof args !== 'object') return '';
+  const parts = [];
+  for (const k of ['filename', 'path', 'to', 'email_id', 'action', 'subject']) {
+    if (args[k]) parts.push(`${k}=${String(args[k]).slice(0, 32)}`);
+  }
+  if (!parts.length) {
+    const raw = JSON.stringify(args);
+    if (raw && raw !== '{}') return raw.slice(0, 64);
+  }
+  return parts.join(', ');
+}
+
+function addActivity(zone, badge, tool, detail) {
+  const list = document.getElementById('activity-list');
+  const now = new Date().toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  activityItems.unshift({ zone, badge, tool, detail, now });
+  activityItems = activityItems.slice(0, 12);
+
+  list.textContent = '';
+  for (const item of activityItems) {
+    const row = document.createElement('div');
+    row.className = `act-row zone-${item.zone || 'GREEN'}`;
+
+    const b = document.createElement('span');
+    b.className = 'act-badge';
+    b.textContent = item.badge;
+
+    const main = document.createElement('span');
+    main.className = 'act-main';
+    main.textContent = `${item.tool ? item.tool + ' — ' : ''}${item.detail || ''}`;
+
+    const tm = document.createElement('span');
+    tm.className = 'act-time';
+    tm.textContent = item.now;
+
+    row.append(b, main, tm);
+    list.appendChild(row);
+  }
+  document.getElementById('act-count').textContent = `${activityItems.length} event${activityItems.length === 1 ? '' : 's'}`;
+}
+
 function renderFrozen(state) {
   clearTimeout(flashTimer);
   pendingRedState = state;
   setShellState('red');
-  document.getElementById('mode-tag').textContent = 'ACTION REQUIRED';
+  document.getElementById('mode-tag').textContent = 'ACTION STOPPED — INTERLOCK REQUIRED';
   document.getElementById('oled-l1').textContent = state.line1 || 'ACTION: HIGH_RISK';
   document.getElementById('oled-l2').textContent = state.line2 || 'TARGET: UNKNOWN';
+  const reasonParts = [];
+  if (state.risk_reason) reasonParts.push(state.risk_reason);
+  if (Array.isArray(state.reasons) && state.reasons.length) reasonParts.push(state.reasons.join(', '));
+  if (!reasonParts.length && state.reason_summary) reasonParts.push(state.reason_summary);
+  if (!reasonParts.length && state.verbal_alert) reasonParts.push(state.verbal_alert);
+  document.getElementById('meta-reason').textContent = `WHY STOPPED: ${reasonParts.join(' | ') || 'High-risk operation requires Two-Hand Interlock'}`;
+  document.getElementById('meta-tool').textContent = state.tool ? `${state.tool}${state.args_preview ? ` (${state.args_preview})` : ''}` : '—';
   document.getElementById('meta-taint').textContent = state.taint_status || 'CLEAN';
-  document.getElementById('meta-source').textContent = state.taint_source || state.reason_summary || 'none (destructive op)';
+  document.getElementById('meta-source').textContent = state.taint_source || state.reason_summary || 'none (policy gate)';
   document.getElementById('meta-hash').textContent = state.challenge_hash || '—';
   document.getElementById('meta-box').classList.add('visible');
 }
@@ -373,18 +505,55 @@ function connectWS() {
 
       case 'taint_update':
         updateTaintPill(payload.taint_status, payload.taint_source);
+        addActivity('RED', 'TAINTED', payload.taint_source || 'session', payload.message || 'Untrusted input tainted session');
         break;
+
+      case 'mcp_call_incoming': {
+        const argsStr = formatArgsPreview(payload.args);
+        if (payload.blast_zone === 'GREEN') {
+          document.getElementById('footer-detail').textContent = `Allowed: ${payload.tool}${argsStr ? ` (${argsStr})` : ''}`;
+        } else if (payload.blast_zone === 'YELLOW') {
+          const why = payload.risk_reason || (Array.isArray(payload.reasons) ? payload.reasons.join(', ') : '') || 'Leash required';
+          addActivity('YELLOW', 'YELLOW', payload.tool, `${argsStr ? argsStr + ' · ' : ''}${why}`);
+        }
+        break;
+      }
+
+      case 'leash_required': {
+        const argsStr = formatArgsPreview(payload.args);
+        const why = (Array.isArray(payload.reasons) && payload.reasons.length) ? payload.reasons.join(', ') : (payload.message || 'Hold Dead-Man Leash');
+        setShellState('yellow');
+        document.getElementById('mode-tag').textContent = 'LEASH REQUIRED';
+        document.getElementById('oled-l1').textContent = `HOLD LEASH: ${String(payload.tool || '').toUpperCase()}`;
+        document.getElementById('oled-l2').textContent = why;
+        addActivity('YELLOW', 'HOLD LEASH', payload.tool, `${argsStr ? argsStr + ' · ' : ''}${why}`);
+        break;
+      }
+
+      case 'mcp_call_blocked': {
+        const why = payload.message || (Array.isArray(payload.reasons) ? payload.reasons.join(', ') : '') || 'Blocked by IronClad policy';
+        addActivity('RED', 'BLOCKED', payload.tool, why);
+        break;
+      }
 
       case 'red_zone_freeze': {
         const target = payload.oled_line2 || payload.args?.to || payload.args?.filename || 'UNKNOWN';
+        const argsStr = formatArgsPreview(payload.args);
+        const why = payload.risk_reason || (Array.isArray(payload.reasons) && payload.reasons.length ? payload.reasons.join(', ') : '') || payload.reason_summary || 'High-risk operation frozen';
         renderFrozen({
+          tool: payload.tool,
+          args_preview: argsStr,
           line1: payload.oled_line1 || `ACTION: ${String(payload.tool || '').toUpperCase()}`,
           line2: target,
           taint_status: payload.taint_status,
           taint_source: payload.taint_source,
           reason_summary: payload.reason_summary,
+          risk_reason: payload.risk_reason,
+          reasons: payload.reasons,
+          verbal_alert: payload.verbal_alert,
           challenge_hash: payload.challenge_hash,
         });
+        addActivity('RED', 'FROZEN', payload.tool, `${argsStr ? argsStr + ' · ' : ''}${why}`);
         break;
       }
 
@@ -427,7 +596,12 @@ function connectWS() {
           document.getElementById('mode-tag').textContent = 'EXECUTION APPROVED';
           document.getElementById('oled-l1').textContent = 'APPROVED & SIGNED';
           document.getElementById('oled-l2').textContent = payload.tool || '';
+          addActivity('GREEN', 'APPROVED', payload.tool, payload.risk_reason || 'Signed via Two-Hand Interlock');
           flashTimer = setTimeout(() => { if (!pendingRedState) renderIdle(); }, 2500);
+        } else {
+          const zone = payload.blast_zone || 'GREEN';
+          const why = (Array.isArray(payload.reasons) && payload.reasons.length) ? payload.reasons.join(', ') : (zone === 'GREEN' ? 'Safe policy check passed' : 'Completed under Leash');
+          addActivity(zone, zone === 'GREEN' ? 'ALLOWED' : 'YELLOW OK', payload.tool, why);
         }
         break;
 
@@ -439,6 +613,7 @@ function connectWS() {
         document.getElementById('oled-l1').textContent = 'KILL SWITCH';
         document.getElementById('oled-l2').textContent = 'ABORTED';
         document.getElementById('meta-box').classList.remove('visible');
+        addActivity('RED', 'ABORTED', 'kill_switch', payload.message || 'Operation aborted by Kill Switch');
         flashTimer = setTimeout(() => { if (!pendingRedState) renderIdle(); }, 2500);
         break;
 

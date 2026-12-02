@@ -109,10 +109,11 @@ static void tabEndTx() {
 
 static void tabShowReady() {
   tabBeginTx();
-  tabAnsi("\x1b[92m");
+  tabAnsi("\x1b[92;1m");
   Serial1.println(F("+======================================+"));
-  Serial1.println(F("|    IRONCLAD HARDWARE VAULT  v1.0     |"));
+  Serial1.println(F("|    IRONCLAD HARDWARE VAULT  v2.0     |"));
   Serial1.println(F("+======================================+"));
+  tabAnsi("\x1b[0;92m");
   Serial1.print(F("| R307  : "));
   Serial1.println(r307Ready ? F("READY (SLOTS 1, 14)          |") : F("NOT DETECTED                 |"));
   Serial1.print(F("| KEY   : P-256 "));
@@ -123,7 +124,92 @@ static void tabShowReady() {
     Serial1.println(F("INIT...              |"));
   }
   Serial1.println(F("| LEASH : GPIO2   |  KILL : BOOT(9)    |"));
+  Serial1.println(F("| GUARD : LIVE STREAM + WYSIWYS SIGN   |"));
   Serial1.println(F("+======================================+"));
+  tabEndTx();
+}
+
+static void tabShowEvent(const String& zone, const String& tool, const String& detail, const String& why) {
+  tabBeginTx();
+  if (zone == "TAINT") {
+    tabAnsi("\x1b[95;1m");
+    Serial1.println(F("**************************************"));
+    Serial1.println(F("**    !! SESSION TAINTED ALERT !!   **"));
+    Serial1.println(F("**************************************"));
+    tabAnsi("\x1b[0;97m");
+    if (tool.length() > 0) {
+      Serial1.print(F(" SRC   : "));
+      Serial1.println(tool);
+    }
+    if (why.length() > 0) {
+      Serial1.print(F(" WHY   : "));
+      Serial1.println(why);
+    }
+    tabAnsi("\x1b[95m");
+    Serial1.println(F(" ALL SENSITIVE / WRITE OPS -> RED"));
+    Serial1.println(F("======================================"));
+  } else if (zone == "ABORT") {
+    tabAnsi("\x1b[91;1m");
+    Serial1.println(F("======================================"));
+    Serial1.print(F(" [X ABORTED X] "));
+    Serial1.println(tool);
+    tabAnsi("\x1b[0;97m");
+    if (detail.length() > 0) {
+      Serial1.print(F(" STAT  : "));
+      Serial1.println(detail);
+    }
+    if (why.length() > 0) {
+      Serial1.print(F(" WHY   : "));
+      Serial1.println(why);
+    }
+    tabAnsi("\x1b[91m");
+    Serial1.println(F("======================================"));
+  } else if (zone == "BLOCK") {
+    tabAnsi("\x1b[91;1m");
+    Serial1.print(F("[X BLOCKED X] "));
+    Serial1.println(tool);
+    tabAnsi("\x1b[0;97m");
+    if (detail.length() > 0) {
+      Serial1.print(F(" STAT  : "));
+      Serial1.println(detail);
+    }
+    if (why.length() > 0) {
+      Serial1.print(F(" WHY   : "));
+      Serial1.println(why);
+    }
+    tabAnsi("\x1b[91m");
+    Serial1.println(F("--------------------------------------"));
+  } else if (zone == "YELLOW") {
+    tabAnsi("\x1b[93;1m");
+    Serial1.print(F("[! YELLOW GATE !] "));
+    Serial1.println(tool);
+    tabAnsi("\x1b[0;97m");
+    if (detail.length() > 0) {
+      Serial1.print(F(" ACT   : "));
+      Serial1.println(detail);
+    }
+    if (why.length() > 0) {
+      Serial1.print(F(" WHY   : "));
+      Serial1.println(why);
+    }
+    tabAnsi("\x1b[93m");
+    Serial1.println(F("--------------------------------------"));
+  } else {
+    tabAnsi("\x1b[92m");
+    Serial1.print(F("[GREEN OK] "));
+    Serial1.println(tool);
+    tabAnsi("\x1b[0;37m");
+    if (detail.length() > 0) {
+      Serial1.print(F(" TGT   : "));
+      Serial1.println(detail);
+    }
+    if (why.length() > 0) {
+      Serial1.print(F(" WHY   : "));
+      Serial1.println(why);
+    }
+    tabAnsi("\x1b[90m");
+    Serial1.println(F("--------------------------------------"));
+  }
   tabEndTx();
 }
 
@@ -199,10 +285,17 @@ static void tabShowSigned(uint16_t slot, const String& hashHex, const char* sigH
 
 static void tabShowStatus(const char* statusLine) {
   tabBeginTx();
-  tabAnsi("\x1b[96m");
+  String s = String(statusLine);
+  if (s.indexOf("KILL") >= 0 || s.indexOf("ABSENT") >= 0 || s.indexOf("DISCONNECTED") >= 0) {
+    tabAnsi("\x1b[91;1m");
+  } else {
+    tabAnsi("\x1b[96;1m");
+  }
   Serial1.println(F("--------------------------------------"));
+  Serial1.print(F(" >> "));
   Serial1.println(statusLine);
   Serial1.println(F("--------------------------------------"));
+  tabAnsi("\x1b[92m");
   Serial1.println(F("   IRONCLAD READY (HOLD GPIO2/R307)   "));
   Serial1.println(F("======================================"));
   tabEndTx();
@@ -469,6 +562,12 @@ static void handleIncomingLine(String line) {
       signPending = true;
       tabShowChallenge(reqAction, reqTarget, reqReason, reqHashHex, reqNonce);
     }
+  } else if (msgType == "TAB_LOG") {
+    String zone   = extractJsonString(line, "zone");
+    String tool   = extractJsonString(line, "tool");
+    String detail = extractJsonString(line, "detail");
+    String why    = extractJsonString(line, "why");
+    tabShowEvent(zone, tool, detail, why);
   } else if (msgCmd == "oled_update") {
     String line1 = extractJsonString(line, "line1");
     String line2 = extractJsonString(line, "line2");
@@ -586,8 +685,13 @@ void loop() {
 
     sendSignAborted();
     if (signPending) {
+      String abortedAct = reqAction.length() > 0 ? reqAction : String("PENDING_OP");
+      String abortedTgt = reqTarget.length() > 0 ? reqTarget : String("unknown");
+      String abortedWhy = reqReason.length() > 0 ? String("Kill-Switch pressed (" + reqReason + ")") : String("User pressed Hardware Kill-Switch");
       clearPendingChallenge();
-      tabShowStatus("!! ABORTED BY KILL-SWITCH !!");
+      tabShowEvent("ABORT", abortedAct, abortedTgt, abortedWhy);
+    } else {
+      tabShowStatus("KILL SWITCH PRESSED (IDLE)");
     }
   }
 
