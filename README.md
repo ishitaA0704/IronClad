@@ -60,11 +60,11 @@ python scripts/install_hooks.py
 ```
 
 ## Recent wHACKiest Engineering Activity
+- `bb8205b` Merge branch 'main' of https://github.com/ishitaA0704/IronClad
+- `a2a7e21` Final changes
+- `b886787` scribble: update personalized README [skip ci]
 - `f7639d1` Merge branch 'main' of https://github.com/ishitaA0704/IronClad into feature/Sandeep
 - `301423a` scribble: update personalized README [skip ci]
 - `becf1ee` Merge pull request #9 from ishitaA0704/feature/browniec2
 - `61e80b9` whack: add 13 files (settings.json)
 - `9e7255e` new features Scoreboard, Proof Modal, Architecture card, System Readiness Check, and 10-Attack Stress Test.
-- `853986d` Merge remote-tracking branch 'origin/main' into feature/Sandeep
-- `95c7f3a` feat(hardware): finalize ESP32-C6 firmware and serial/wait fixes
-- `a5a2639` feat(hardware): finalize ESP32-C6 firmware and serial/wait fixes
