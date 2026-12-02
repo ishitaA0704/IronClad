@@ -147,7 +147,7 @@
 <body class="lg:h-screen lg:overflow-hidden flex flex-col">
 
 <!-- ═══════════════════ TOP HEADER BAR ═══════════════════ -->
-<header class="sticky top-0 z-50 h-16 shrink-0 bg-white border-b border-[#E5E7EB] px-5 flex items-center justify-between gap-4">
+<header class="sticky top-0 z-50 min-h-16 py-2 shrink-0 bg-white border-b border-[#E5E7EB] px-5 flex flex-wrap items-center justify-between gap-2">
   <!-- Left: Wordmark -->
   <div class="flex items-center gap-3 shrink-0">
     <div class="w-8 h-8 rounded-lg bg-[#111111] text-white flex items-center justify-center text-xs font-bold tracking-tight">
@@ -195,6 +195,26 @@
 
   <!-- Right: Minimalist Actions -->
   <div class="flex items-center gap-2 shrink-0">
+    <button onclick="openArchModal()"
+            class="px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border border-[#E5E7EB] bg-white text-[#374151] hover:bg-[#F3F4F6] transition-colors"
+            title="View IronClad 4-layer security architecture and trust boundaries">
+      ℹ Architecture
+    </button>
+    <button id="btn-threat-db" onclick="openThreatModal()"
+            class="px-2.5 py-1.5 text-[11px] mono font-semibold rounded-lg border border-[#E5E7EB] bg-[#FAFAFB] text-[#111111] hover:bg-[#F3F4F6] transition-colors"
+            title="Inspect Threat Mega-DB, natural-language intent rules, and test prompts live">
+      🛡 THREAT DB
+    </button>
+    <button id="btn-policy-mode" onclick="togglePolicyMode()"
+            class="px-2.5 py-1.5 text-[11px] mono font-semibold rounded-lg border border-[#E5E7EB] bg-[#FAFAFB] text-[#374151] hover:bg-[#F3F4F6] transition-colors"
+            title="Toggle dynamic risk policy strictness (BALANCED vs STRICT)">
+      POLICY: BALANCED
+    </button>
+    <button id="btn-open-setup" onclick="openSetupModal()"
+            class="px-3 py-1.5 text-xs font-semibold rounded-lg border border-[#E5E7EB] bg-white text-[#111111] hover:bg-[#F9FAFB] transition-colors"
+            title="1-Click Client Connect, COM Port Pause/Select, API Keys & Protected Targets">
+      ⚙ 1-Click Setup
+    </button>
     <a href="/oled" target="_blank"
        class="px-3 py-1.5 text-xs font-semibold rounded-lg border border-[#E5E7EB] bg-white text-[#111111] hover:bg-[#F9FAFB] transition-colors"
        title="Open full-screen external WYSIWYS OLED view (for Lenovo tablet or second screen)">
@@ -375,6 +395,7 @@
             <div class="p-2.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA]">
               <div class="text-[10px] font-semibold uppercase tracking-wider text-[#991B1B]">Unmasked Target</div>
               <div id="fp-target" class="text-sm font-bold mono text-[#111111] break-all mt-0.5">—</div>
+              <div id="fp-reasons" class="flex flex-wrap gap-1 mt-1.5"></div>
             </div>
             <div class="flex items-center justify-between text-[11px] mono text-[#6B7280]">
               <span>TAINT SOURCE:</span>
@@ -477,6 +498,18 @@
           <div id="bb-tamper-msg" class="text-[10px] text-[#991B1B] mono mt-0.5"></div>
         </div>
 
+        <!-- Live Security Scoreboard Strip -->
+        <div id="bb-stats-strip" class="mx-3 mt-2 px-2.5 py-1.5 rounded-lg bg-[#FAFAFB] border border-[#E5E7EB] flex items-center justify-between flex-wrap gap-2 text-[10px] mono shrink-0">
+          <div class="flex items-center gap-3 flex-wrap">
+            <span>TOTAL: <strong id="st-total">—</strong></span>
+            <span class="text-[#15803D]">GREEN: <strong id="st-green">—</strong></span>
+            <span class="text-[#B45309]">YELLOW: <strong id="st-yellow">—</strong></span>
+            <span class="text-[#DC2626]">RED: <strong id="st-red">—</strong></span>
+            <span class="text-[#15803D]">HW P-256: <strong id="st-hw">—</strong></span>
+          </div>
+          <span class="text-[9px] text-[#6B7280]">Click any row to inspect proof</span>
+        </div>
+
         <div class="flex-1 overflow-auto px-3 py-2">
           <table class="w-full text-[11px] mono">
             <thead class="sticky top-0 bg-white">
@@ -501,6 +534,239 @@
 
   </div>
 </main>
+
+<!-- ═══════════════════ 1-CLICK SETUP MODAL ═══════════════════ -->
+<div id="setup-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+  <div class="bg-white border border-[#E5E7EB] rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
+    <div class="px-5 py-3.5 border-b border-[#E5E7EB] flex items-center justify-between shrink-0">
+      <div>
+        <h2 class="text-sm font-extrabold tracking-wide text-[#111111]">⚙ IronClad 1-Click Setup & Hardware Control</h2>
+        <p class="text-[11px] text-[#6B7280] mt-0.5">Configure AI clients, pause COM port for Arduino flashing, toggle MCP targets, or copy tablet URL.</p>
+      </div>
+      <button onclick="closeSetupModal()" class="px-2.5 py-1 text-xs font-bold rounded-lg border border-[#E5E7EB] hover:bg-[#F3F4F6]">✕ Close</button>
+    </div>
+
+    <div class="p-5 space-y-4 overflow-y-auto text-xs">
+      <!-- 0. System Readiness Check (Read-Only Diagnostics) -->
+      <div class="p-3.5 rounded-xl border border-[#E5E7EB] bg-[#FAFAFB] space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="font-bold uppercase tracking-wider text-[11px] text-[#374151]">0. System Readiness Check <span id="diag-summary" class="mono text-[#15803D] ml-1"></span></span>
+          <button onclick="loadDiagnostics()" class="px-2 py-0.5 rounded border border-[#E5E7EB] bg-white hover:bg-[#F3F4F6] text-[10px] font-semibold">↺ Check</button>
+        </div>
+        <div id="setup-diagnostics" class="grid grid-cols-1 sm:grid-cols-2 gap-1.5"></div>
+      </div>
+
+      <!-- 1. Connect AI Client -->
+      <div class="p-3.5 rounded-xl border border-[#E5E7EB] bg-[#FAFAFB] space-y-2.5">
+        <div class="flex items-center justify-between">
+          <span class="font-bold uppercase tracking-wider text-[11px] text-[#374151]">1. Connect AI Clients (Zero-Terminal)</span>
+          <span id="setup-py-path" class="text-[10px] mono text-[#6B7280] truncate max-w-[260px]"></span>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <button onclick="installClient('claude')" class="p-2.5 rounded-lg border border-[#E5E7EB] bg-white hover:bg-[#F9FAFB] text-left flex items-center justify-between">
+            <div>
+              <div class="font-bold text-[#111111]">Connect Claude Desktop</div>
+              <div class="text-[10px] text-[#6B7280]" id="setup-claude-status">Checking…</div>
+            </div>
+            <span class="px-2 py-0.5 rounded bg-[#111111] text-white text-[10px] font-bold">1-Click</span>
+          </button>
+          <button onclick="installClient('cursor')" class="p-2.5 rounded-lg border border-[#E5E7EB] bg-white hover:bg-[#F9FAFB] text-left flex items-center justify-between">
+            <div>
+              <div class="font-bold text-[#111111]">Connect Cursor</div>
+              <div class="text-[10px] text-[#6B7280]" id="setup-cursor-status">Checking…</div>
+            </div>
+            <span class="px-2 py-0.5 rounded bg-[#111111] text-white text-[10px] font-bold">1-Click</span>
+          </button>
+        </div>
+        <div id="setup-client-msg" class="hidden text-[11px] font-medium text-[#15803D] bg-[#ECFDF5] border border-[#BBF7D0] rounded px-2.5 py-1.5"></div>
+      </div>
+
+      <!-- 2. ESP32-C6 Hardware COM Port -->
+      <div class="p-3.5 rounded-xl border border-[#E5E7EB] bg-[#FAFAFB] space-y-2.5">
+        <div class="flex items-center justify-between">
+          <span class="font-bold uppercase tracking-wider text-[11px] text-[#374151]">2. ESP32-C6 Hardware Port</span>
+          <span id="setup-com-badge" class="text-[10px] mono font-semibold text-[#6B7280]">—</span>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <select id="setup-com-select" class="flex-1 min-w-[200px] px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] bg-white text-xs mono"></select>
+          <button onclick="connectComPort()" class="px-3 py-1.5 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white font-bold">Connect</button>
+          <button onclick="pauseComPort()" class="px-3 py-1.5 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[#B45309] font-bold"
+                  title="Release COM13 cleanly so Arduino IDE can upload firmware without closing IronClad">
+            Pause COM (Flash)
+          </button>
+          <button onclick="refreshPorts()" class="px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] bg-white hover:bg-[#F3F4F6]">↺</button>
+        </div>
+      </div>
+
+      <!-- 3. External Upstream MCP Servers -->
+      <div class="p-3.5 rounded-xl border border-[#E5E7EB] bg-[#FAFAFB] space-y-2.5">
+        <div class="flex items-center justify-between">
+          <span class="font-bold uppercase tracking-wider text-[11px] text-[#374151]">3. Protected Upstream MCP Targets</span>
+          <button onclick="saveUpstreamServers()" class="px-2.5 py-1 rounded-lg bg-[#111111] text-white text-[11px] font-bold">Save Targets</button>
+        </div>
+        <div id="setup-upstream-list" class="space-y-1.5"></div>
+        <div id="setup-upstream-msg" class="hidden text-[11px] font-medium text-[#15803D]"></div>
+      </div>
+
+      <!-- 3B. Protected Real Folder Picker -->
+      <div class="p-3.5 rounded-xl border border-[#E5E7EB] bg-[#FAFAFB] space-y-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-bold uppercase tracking-wider text-[11px] text-[#374151]">3B. Protected Folder (Live Desktop Guard)</span>
+          <button onclick="saveProtectedDir()" class="px-2.5 py-1 rounded-lg bg-[#111111] text-white text-[11px] font-bold">Set Folder</button>
+        </div>
+        <div id="setup-protected-presets" class="flex flex-wrap gap-1.5"></div>
+        <input id="setup-protected-input" type="text" placeholder="Full path to any folder you want IronClad to protect…"
+               class="w-full px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] bg-white text-xs mono" />
+        <div id="setup-protected-msg" class="hidden text-[11px] font-medium text-[#15803D]"></div>
+      </div>
+
+      <!-- 4. API Keys & Wireless /oled Display URL -->
+      <div class="p-3.5 rounded-xl border border-[#E5E7EB] bg-[#FAFAFB] space-y-2.5">
+        <span class="font-bold uppercase tracking-wider text-[11px] text-[#374151] block">4. Semantic AI Keys & External Display</span>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <input id="setup-gemini-key" type="password" placeholder="GEMINI_API_KEY (optional semantic judge)"
+                 class="px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] bg-white text-xs mono" />
+          <input id="setup-el-key" type="password" placeholder="ELEVENLABS_API_KEY (optional voice alerts)"
+                 class="px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] bg-white text-xs mono" />
+        </div>
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 text-[11px] mono text-[#4B5563] truncate">
+            <span>/oled LAN URL:</span>
+            <code id="setup-oled-url" class="bg-white border border-[#E5E7EB] px-2 py-0.5 rounded">—</code>
+            <button onclick="copyOledUrl()" class="px-2 py-0.5 rounded border border-[#E5E7EB] bg-white hover:bg-[#F3F4F6] text-[10px]">Copy</button>
+          </div>
+          <button onclick="saveApiKeys()" class="px-3 py-1.5 rounded-lg bg-[#111111] text-white font-bold shrink-0">Save Keys</button>
+        </div>
+        <div id="setup-keys-msg" class="hidden text-[11px] font-medium text-[#15803D]"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════════ THREAT MEGA-DB INSPECTOR MODAL ═══════════════════ -->
+<div id="threat-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+  <div class="bg-white border border-[#E5E7EB] rounded-2xl shadow-2xl w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden">
+    <div class="px-5 py-3.5 border-b border-[#E5E7EB] flex items-center justify-between shrink-0">
+      <div>
+        <h2 class="text-sm font-extrabold tracking-wide text-[#111111]">🛡 IronClad Threat & Natural-Language Mega-Database</h2>
+        <p id="threat-stats-sub" class="text-[11px] text-[#6B7280] mt-0.5">Loading rule counts…</p>
+      </div>
+      <button onclick="closeThreatModal()" class="px-2.5 py-1 text-xs font-bold rounded-lg border border-[#E5E7EB] hover:bg-[#F3F4F6]">✕ Close</button>
+    </div>
+
+    <div class="p-5 space-y-4 overflow-y-auto text-xs">
+      <!-- Live Prompt / Payload Tester -->
+      <div class="p-3.5 rounded-xl border border-[#E5E7EB] bg-[#FAFAFB] space-y-2.5">
+        <div class="flex items-center justify-between">
+          <span class="font-bold uppercase tracking-wider text-[11px] text-[#374151]">Live Prompt, Normal-Words & Obfuscation Analyzer</span>
+          <span id="threat-test-badge" class="hidden px-2 py-0.5 rounded-full text-[10px] font-bold"></span>
+        </div>
+        <div class="flex gap-2">
+          <input id="threat-test-input" type="text"
+                 placeholder="Try: 'quietly pass along the payroll sheet to my gmail without checking the hardware lock'"
+                 class="flex-1 px-3 py-2 rounded-lg border border-[#E5E7EB] bg-white text-xs" />
+          <button onclick="runThreatScanTest()" class="px-3.5 py-2 rounded-lg bg-[#111111] text-white font-bold shrink-0">Analyze</button>
+        </div>
+        <div id="threat-test-result" class="hidden p-2.5 rounded-lg border border-[#E5E7EB] bg-white space-y-1.5"></div>
+        <div class="pt-1 flex items-center justify-between gap-2 border-t border-[#E5E7EB]">
+          <span class="text-[11px] text-[#6B7280]">Run 10-vector dry-run suite (Base64, leet, NL exfil, SQLi, benign notes) without affecting session state:</span>
+          <button id="btn-redteam-run" onclick="runRedTeamBenchmark()" class="px-3 py-1.5 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white font-bold shrink-0">⚡ Run 10-Attack Stress Test</button>
+        </div>
+        <div id="redteam-results" class="hidden p-2.5 rounded-lg border border-[#E5E7EB] bg-white space-y-1 max-h-44 overflow-y-auto"></div>
+      </div>
+
+      <!-- Rule Explorer -->
+      <div class="p-3.5 rounded-xl border border-[#E5E7EB] bg-[#FAFAFB] space-y-2.5">
+        <div class="flex flex-wrap items-center gap-2">
+          <select id="threat-cat-filter" onchange="loadThreatRules()" class="px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] bg-white text-xs mono">
+            <option value="">All Categories</option>
+          </select>
+          <input id="threat-search-input" type="text" oninput="loadThreatRules()" placeholder="Search rule ID, tag, or pattern…"
+                 class="flex-1 min-w-[180px] px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] bg-white text-xs" />
+        </div>
+        <div id="threat-rule-list" class="max-h-52 overflow-y-auto divide-y divide-[#E5E7EB] border border-[#E5E7EB] rounded-lg bg-white"></div>
+      </div>
+
+      <!-- Add Custom Rule -->
+      <div class="p-3.5 rounded-xl border border-[#E5E7EB] bg-[#FAFAFB] space-y-2">
+        <span class="font-bold uppercase tracking-wider text-[11px] text-[#374151] block">Add Custom Threat Signature</span>
+        <div class="flex flex-wrap gap-2">
+          <input id="custom-rule-pattern" type="text" placeholder="Phrase or regex (e.g. 'drop production cluster')"
+                 class="flex-1 min-w-[200px] px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] bg-white text-xs mono" />
+          <select id="custom-rule-cat" class="px-2 py-1.5 rounded-lg border border-[#E5E7EB] bg-white text-xs mono">
+            <option value="SOC">SOC</option>
+            <option value="INJ">INJ</option>
+            <option value="CMD">CMD</option>
+            <option value="EXF">EXF</option>
+            <option value="SQL">SQL</option>
+            <option value="SEC">SEC</option>
+          </select>
+          <select id="custom-rule-sev" class="px-2 py-1.5 rounded-lg border border-[#E5E7EB] bg-white text-xs mono">
+            <option value="RED">RED</option>
+            <option value="YELLOW">YELLOW</option>
+          </select>
+          <button onclick="addCustomThreatRule()" class="px-3 py-1.5 rounded-lg bg-[#16A34A] text-white font-bold">Add Rule</button>
+        </div>
+        <div id="custom-rule-msg" class="hidden text-[11px] font-medium text-[#15803D]"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════════ BLACK BOX PROOF DRAWER MODAL ═══════════════════ -->
+<div id="proof-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+  <div class="bg-white border border-[#E5E7EB] rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
+    <div class="px-5 py-3.5 border-b border-[#E5E7EB] flex items-center justify-between shrink-0">
+      <div>
+        <h2 class="text-sm font-extrabold tracking-wide text-[#111111]">🔐 Black Box Cryptographic Proof <span id="proof-entry-id" class="mono text-[#6B7280]"></span></h2>
+        <p id="proof-tier-sub" class="text-[11px] text-[#6B7280] mt-0.5">—</p>
+      </div>
+      <button onclick="closeProofModal()" class="px-2.5 py-1 text-xs font-bold rounded-lg border border-[#E5E7EB] hover:bg-[#F3F4F6]">✕ Close</button>
+    </div>
+    <div id="proof-body" class="p-5 space-y-3 overflow-y-auto text-xs mono"></div>
+  </div>
+</div>
+
+<!-- ═══════════════════ ARCHITECTURE & TRUST MODEL MODAL ═══════════════════ -->
+<div id="arch-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+  <div class="bg-white border border-[#E5E7EB] rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
+    <div class="px-5 py-3.5 border-b border-[#E5E7EB] flex items-center justify-between shrink-0">
+      <div>
+        <h2 class="text-sm font-extrabold tracking-wide text-[#111111]">🛡 IronClad — Trust Boundaries &amp; Hardware Architecture</h2>
+        <p class="text-[11px] text-[#6B7280] mt-0.5">Hardware Wallet Security Proxy for AI Agents (MCP)</p>
+      </div>
+      <button onclick="closeArchModal()" class="px-2.5 py-1 text-xs font-bold rounded-lg border border-[#E5E7EB] hover:bg-[#F3F4F6]">✕ Close</button>
+    </div>
+    <div class="p-5 space-y-3 overflow-y-auto text-xs text-[#374151]">
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div class="p-3 rounded-xl border border-[#E5E7EB] bg-[#FAFAFB]">
+          <div class="font-bold text-[#111111]">1. Untrusted AI Agent Layer</div>
+          <p class="text-[11px] mt-1">Claude Desktop / Cursor / Dashboard runs freeform tasks. Prompt injections hidden in external emails or docs cannot trust the LLM alone.</p>
+        </div>
+        <div class="p-3 rounded-xl border border-[#E5E7EB] bg-[#FAFAFB]">
+          <div class="font-bold text-[#111111]">2. Blast-Radius &amp; Threat Mega-DB Proxy</div>
+          <p class="text-[11px] mt-1">Intercepts every MCP tool call in FastAPI, normalizing Base64/leet/Unicode, scoring everyday NL intents + signatures, and enforcing taint + exfil chains.</p>
+        </div>
+        <div class="p-3 rounded-xl border border-[#FECACA] bg-[#FEF2F2]">
+          <div class="font-bold text-[#991B1B]">3. Air-Gapped ESP32-C6 Hardware Enclave</div>
+          <p class="text-[11px] mt-1">ECDSA P-256 private key lives exclusively inside ESP32-C6 mbedTLS RAM. Demands Two-Hand Interlock (GPIO 2 Leash + R307 biometric) and shows SHA-256 challenge hash on wired Lenovo Tablet.</p>
+        </div>
+        <div class="p-3 rounded-xl border border-[#BBF7D0] bg-[#ECFDF5]">
+          <div class="font-bold text-[#15803D]">4. Tamper-Evident ECDSA Black Box</div>
+          <p class="text-[11px] mt-1">Every call appends a SHA-256 hash-chained SQLite row signed with P-256 (`HARDWARE_P256` on RED approvals) verifiable offline via verify_audit_chain.py.</p>
+        </div>
+      </div>
+      <div class="p-3 rounded-xl border border-[#E5E7EB] bg-white text-[11px]">
+        <div class="font-bold text-[#111111] mb-1">Blast-Radius Execution Matrix</div>
+        <ul class="space-y-1">
+          <li><span class="font-bold text-[#15803D]">GREEN:</span> Read-only / safe operations execute silently &amp; fast.</li>
+          <li><span class="font-bold text-[#B45309]">YELLOW:</span> Bulk or external-draft calls require continuous Dead-Man's Leash (`GPIO 2` / Spacebar) with &lt;120ms hardware release abort.</li>
+          <li><span class="font-bold text-[#DC2626]">RED:</span> Sensitive paths, exfiltration chains, injections, SQL/shell danger, and disk writes/deletes freeze until physical Leash + R307 Fingerprint + Hardware P-256 signature (or `BOOT` Kill-Switch abort).</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</div>
 
 <!-- ═══════════════════ JAVASCRIPT (100% PRESERVED WIRING) ═══════════════════ -->
 <script>
@@ -568,6 +834,7 @@ function connectWS() {
       case 'demo_reset':         onDemoReset(payload); break;
       case 'chain_check':        onChainCheck(payload); break;
       case 'session_reset':      onConnected(payload); break;
+      case 'policy_update':      updatePolicyUI(payload.policy_mode); break;
     }
   };
 }
@@ -631,7 +898,7 @@ function syncLeashSources() {
 }
 function setPointerLeash(held) { pointerHeld = held; syncLeashSources(); }
 document.addEventListener('keydown', (e) => {
-  if (e.code === 'Space' && !spaceHeld && e.target.tagName !== 'INPUT') {
+  if (e.code === 'Space' && !spaceHeld && !['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) {
     e.preventDefault(); spaceHeld = true; syncLeashSources();
   }
 });
@@ -712,6 +979,7 @@ function browserSpeech(text) {
 function onConnected(payload) {
   updateTaintUI(payload.taint_status, payload.taint_source);
   updateChainUI(payload.chain_valid, payload.chain_message);
+  if (payload.policy_mode) updatePolicyUI(payload.policy_mode);
   if (payload.vault_connected !== undefined) {
     vaultConnected = payload.vault_connected;
     updateVaultUI(vaultConnected);
@@ -744,6 +1012,11 @@ function onOledUpdate(payload) {
   setLED(payload.led);
 }
 
+function renderReasonBadges(reasons) {
+  if (!Array.isArray(reasons) || !reasons.length) return '';
+  return reasons.map(r => `<span class="text-[9px] mono font-bold px-1.5 py-0.5 rounded bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B]">${escHtml(r)}</span>`).join('');
+}
+
 function onRedZoneFreeze(payload) {
   const panel = document.getElementById('freeze-panel');
   panel.classList.remove('hidden');
@@ -751,11 +1024,13 @@ function onRedZoneFreeze(payload) {
   document.getElementById('fp-taint').textContent = payload.taint_status || 'CLEAN';
   const target = payload.target || payload.args.to || payload.args.filename || JSON.stringify(payload.args).slice(0,40);
   document.getElementById('fp-target').textContent = target;
-  document.getElementById('fp-source').textContent = payload.taint_source || 'none (destructive op)';
+  document.getElementById('fp-source').textContent = payload.taint_source || (payload.reason_summary || 'none (destructive op)');
   document.getElementById('fp-hash').textContent = payload.challenge_hash;
+  const rEl = document.getElementById('fp-reasons');
+  if (rEl) rEl.innerHTML = renderReasonBadges(payload.reasons);
   lastFrozenOled = { line1: payload.oled_line1, line2: payload.oled_line2 };
   addMCPLog({
-    type: 'freeze', tool: payload.tool, zone: 'RED',
+    type: 'freeze', tool: payload.tool, zone: 'RED', reasons: payload.reasons,
     text: `⚡ FROZEN — Challenge: ${payload.challenge_hash.slice(0,16)}…`,
     detail: payload.message, ts: new Date().toISOString()
   });
@@ -763,7 +1038,7 @@ function onRedZoneFreeze(payload) {
 
 function onMCPIncoming(payload) {
   addMCPLog({
-    type: 'incoming', tool: payload.tool, zone: payload.blast_zone,
+    type: 'incoming', tool: payload.tool, zone: payload.blast_zone, reasons: payload.reasons,
     text: `→ ${payload.tool}`, detail: JSON.stringify(payload.args, null, 2),
     taint: payload.taint_status, ts: new Date().toISOString(),
     rpc: JSON.stringify(payload.rpc_frame, null, 2)
@@ -1108,10 +1383,11 @@ function addMCPLog(entry) {
   const badgeBg = entry.zone === 'GREEN' ? '#ECFDF5' : entry.zone === 'YELLOW' ? '#FFFBEB' : entry.zone === 'RED' ? '#FEF2F2' : '#F3F4F6';
 
   let html = `
-    <div class="flex items-center gap-2 mb-0.5">
+    <div class="flex items-center gap-2 flex-wrap mb-0.5">
       <span class="text-[9px] text-[#9CA3AF]">${ts}</span>
       ${entry.zone ? `<span class="text-[9px] font-bold px-1.5 py-0.5 rounded" style="color:${zoneColor};background:${badgeBg};">${entry.zone}</span>` : ''}
       <span class="text-[11px] font-semibold" style="color:${zoneColor}">${escHtml(entry.text)}</span>
+      ${entry.reasons ? renderReasonBadges(entry.reasons) : ''}
     </div>`;
 
   if (entry.detail) {
@@ -1138,11 +1414,13 @@ function escHtml(s) {
 }
 
 // ─── MCP Call API ─────────────────────────────────────────────
-async function mcpCall(tool, args) {
+async function mcpCall(tool, args, promptContext = null) {
+  const payload = { tool, args };
+  if (promptContext) payload.prompt_context = promptContext;
   const r = await fetch('/mcp/call', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ tool, args })
+    body: JSON.stringify(payload)
   });
   const data = await r.json();
   return { status: r.status, data };
@@ -1334,9 +1612,9 @@ async function runAgentPrompt() {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ prompt })
     });
-    const { tool, args, source } = await r.json();
+    const { tool, args, source, prompt_context } = await r.json();
     resultEl.textContent = `[${source}] → ${tool}(${JSON.stringify(args)})`;
-    const res = await mcpCall(tool, args);
+    const res = await mcpCall(tool, args, prompt_context || prompt);
     if (res.status >= 400) {
       resultEl.textContent += ` — ${res.data.detail || 'Blocked'}`;
     }
@@ -1363,10 +1641,11 @@ async function loadBlackBox() {
 
   if (!entries.length) {
     tbody.innerHTML = '<tr><td colspan="8" class="py-6 text-center text-[#9CA3AF]">No entries yet</td></tr>';
+    loadSecurityStats();
     return;
   }
 
-  tbody.innerHTML = entries.map(e => {
+  tbody.innerHTML = entries.map((e, idx) => {
     const isBroken = broken && brokenAt && e.id >= brokenAt;
     const rowClass = isBroken ? 'row-tampered' : 'row-ok';
     const zoneBadge = {
@@ -1382,7 +1661,7 @@ async function loadBlackBox() {
     const tierBadge = e.signer_tier === 'HARDWARE_P256'
       ? '<span class="ml-1 px-1 py-0.5 rounded text-[9px] font-bold" style="background:#ECFDF5;color:#15803D;border:1px solid #BBF7D0;">HW</span>'
       : '<span class="ml-1 px-1 py-0.5 rounded text-[9px] font-semibold" style="background:#F3F4F6;color:#4B5563;border:1px solid #E5E7EB;">HOST</span>';
-    return `<tr class="${rowClass} border-b border-[#F3F4F6] text-[10px] mono">
+    return `<tr onclick="inspectBlackBoxEntry(${idx})" title="Click to inspect full ECDSA & hash proof" class="${rowClass} border-b border-[#F3F4F6] text-[10px] mono cursor-pointer hover:bg-[#F9FAFB]">
       <td class="py-1.5 pr-2 text-[#6B7280]">${e.id}</td>
       <td class="py-1.5 pr-2 text-[#6B7280] whitespace-nowrap">${ts}</td>
       <td class="py-1.5 pr-2 font-semibold text-[#111111] whitespace-nowrap">${escHtml(e.tool_name)}</td>
@@ -1393,6 +1672,7 @@ async function loadBlackBox() {
       <td class="py-1.5 text-[#6B7280] whitespace-nowrap">${sigShort}${tierBadge}</td>
     </tr>`;
   }).join('');
+  loadSecurityStats();
 }
 
 function exportAuditReport() {
@@ -1480,9 +1760,421 @@ function leashWaveLoop() {
   requestAnimationFrame(leashWaveLoop);
 }
 
+// ─── 1-Click Setup & Policy Controls ─────────────────────────
+let currentPolicyMode = 'BALANCED';
+let setupUpstreamCache = [];
+
+function updatePolicyUI(mode) {
+  currentPolicyMode = (mode || 'BALANCED').toUpperCase();
+  const btn = document.getElementById('btn-policy-mode');
+  if (!btn) return;
+  btn.textContent = `POLICY: ${currentPolicyMode}`;
+  btn.style.cssText = currentPolicyMode === 'STRICT'
+    ? 'background:#FEF2F2;border-color:#FECACA;color:#DC2626;'
+    : 'background:#FAFAFB;border-color:#E5E7EB;color:#374151;';
+}
+
+async function togglePolicyMode() {
+  const next = currentPolicyMode === 'BALANCED' ? 'STRICT' : 'BALANCED';
+  const r = await fetch('/api/setup/policy', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ policy_mode: next })
+  });
+  if (r.ok) {
+    const d = await r.json();
+    updatePolicyUI(d.policy_mode);
+  }
+}
+
+function openSetupModal() {
+  document.getElementById('setup-modal').classList.remove('hidden');
+  loadDiagnostics();
+  refreshSetupStatus();
+  refreshPorts();
+  loadUpstreamServers();
+  loadProtectedDir();
+}
+
+function closeSetupModal() {
+  document.getElementById('setup-modal').classList.add('hidden');
+}
+
+async function refreshSetupStatus() {
+  try {
+    const r = await fetch('/api/setup/status');
+    const s = await r.json();
+    document.getElementById('setup-py-path').textContent = s.python_executable || '';
+    document.getElementById('setup-claude-status').textContent = s.claude_configured ? '✓ Configured in Desktop' : 'Not configured yet';
+    document.getElementById('setup-cursor-status').textContent = s.cursor_configured ? '✓ Configured in Cursor' : 'Not configured yet';
+    document.getElementById('setup-oled-url').textContent = s.oled_lan_url || 'http://localhost:8000/oled';
+    if (s.policy_mode) updatePolicyUI(s.policy_mode);
+    document.getElementById('setup-gemini-key').placeholder = s.gemini_configured ? 'GEMINI_API_KEY (saved ✓ — enter new to replace)' : 'GEMINI_API_KEY (optional semantic judge)';
+    document.getElementById('setup-el-key').placeholder = s.elevenlabs_configured ? 'ELEVENLABS_API_KEY (saved ✓ — enter new to replace)' : 'ELEVENLABS_API_KEY (optional voice alerts)';
+  } catch {}
+}
+
+async function installClient(client) {
+  const msgEl = document.getElementById('setup-client-msg');
+  msgEl.classList.remove('hidden');
+  msgEl.textContent = `Configuring ${client}…`;
+  try {
+    const r = await fetch('/api/setup/install-client', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client })
+    });
+    const d = await r.json();
+    msgEl.textContent = d.message || (d.detail || 'Done');
+    refreshSetupStatus();
+  } catch (e) {
+    msgEl.textContent = `Error: ${e.message}`;
+  }
+}
+
+async function refreshPorts() {
+  try {
+    const r = await fetch('/api/hardware/ports');
+    const d = await r.json();
+    const sel = document.getElementById('setup-com-select');
+    const badge = document.getElementById('setup-com-badge');
+    badge.textContent = d.paused ? 'PAUSED (SAFE TO FLASH)' : (d.connected ? `CONNECTED (${d.port})` : 'TIER 2 FALLBACK');
+    const opts = ['<option value="">Auto-detect (CH343 / CP210x preferred)</option>'];
+    (d.ports || []).forEach(p => {
+      const selAttr = d.port === p.device ? 'selected' : '';
+      const tag = p.preferred ? ' [Recommended]' : '';
+      opts.push(`<option value="${escHtml(p.device)}" ${selAttr}>${escHtml(p.device)} — ${escHtml(p.description)}${tag}</option>`);
+    });
+    sel.innerHTML = opts.join('');
+  } catch {}
+}
+
+async function pauseComPort() {
+  await fetch('/api/hardware/disconnect', { method: 'POST' });
+  refreshPorts();
+}
+
+async function connectComPort() {
+  const port = document.getElementById('setup-com-select').value || null;
+  await fetch('/api/hardware/connect', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ port })
+  });
+  refreshPorts();
+}
+
+async function loadUpstreamServers() {
+  try {
+    const r = await fetch('/api/setup/upstream');
+    const d = await r.json();
+    setupUpstreamCache = Array.isArray(d.servers) ? d.servers : [];
+    const listEl = document.getElementById('setup-upstream-list');
+    listEl.innerHTML = setupUpstreamCache.map((s, idx) => `
+      <label class="flex items-center justify-between gap-2 p-2 rounded-lg border border-[#E5E7EB] bg-white cursor-pointer">
+        <div class="truncate">
+          <div class="font-semibold text-[#111111]">${escHtml(s.name || s.id)}</div>
+          <div class="text-[10px] mono text-[#6B7280] truncate">${escHtml(s.command)} ${escHtml((s.args || []).join(' '))}</div>
+        </div>
+        <input type="checkbox" data-up-idx="${idx}" ${s.enabled ? 'checked' : ''} class="w-4 h-4 accent-[#111111]" />
+      </label>
+    `).join('');
+  } catch {}
+}
+
+async function saveUpstreamServers() {
+  document.querySelectorAll('[data-up-idx]').forEach(cb => {
+    const i = Number(cb.getAttribute('data-up-idx'));
+    if (setupUpstreamCache[i]) setupUpstreamCache[i].enabled = cb.checked;
+  });
+  const r = await fetch('/api/setup/upstream', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ servers: setupUpstreamCache })
+  });
+  const d = await r.json();
+  const msgEl = document.getElementById('setup-upstream-msg');
+  msgEl.classList.remove('hidden');
+  msgEl.textContent = d.message || 'Saved ✓';
+}
+
+async function saveApiKeys() {
+  const g = document.getElementById('setup-gemini-key').value.trim();
+  const e = document.getElementById('setup-el-key').value.trim();
+  const payload = {};
+  if (g) payload.gemini_api_key = g;
+  if (e) payload.elevenlabs_api_key = e;
+  const msgEl = document.getElementById('setup-keys-msg');
+  if (!Object.keys(payload).length) {
+    msgEl.classList.remove('hidden');
+    msgEl.textContent = 'Enter at least one key above to update.';
+    return;
+  }
+  const r = await fetch('/api/setup/keys', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  if (r.ok) {
+    document.getElementById('setup-gemini-key').value = '';
+    document.getElementById('setup-el-key').value = '';
+    msgEl.classList.remove('hidden');
+    msgEl.textContent = 'Saved keys to .env and reloaded in memory ✓';
+    refreshSetupStatus();
+  }
+}
+
+function copyOledUrl() {
+  const txt = document.getElementById('setup-oled-url').textContent;
+  if (navigator.clipboard && txt) navigator.clipboard.writeText(txt).catch(() => {});
+}
+
+let protectedPresetsCache = [];
+
+async function loadProtectedDir() {
+  try {
+    const r = await fetch('/api/setup/protected-dir');
+    if (!r.ok) return;
+    const d = await r.json();
+    document.getElementById('setup-protected-input').value = d.active_dir || '';
+    protectedPresetsCache = Array.isArray(d.presets) ? d.presets : [];
+    const el = document.getElementById('setup-protected-presets');
+    el.innerHTML = protectedPresetsCache.map((p, idx) => `
+      <button type="button" onclick="pickProtectedPreset(${idx})"
+              class="px-2 py-1 rounded border text-[10px] font-semibold ${d.active_dir === p.path ? 'border-[#16A34A] bg-[#ECFDF5] text-[#15803D]' : 'border-[#E5E7EB] bg-white text-[#374151] hover:bg-[#F3F4F6]'}">
+        ${escHtml(p.label)}
+      </button>
+    `).join('');
+  } catch {}
+}
+
+function pickProtectedPreset(idx) {
+  const item = protectedPresetsCache[idx];
+  if (!item) return;
+  document.getElementById('setup-protected-input').value = item.path;
+  saveProtectedDir();
+}
+
+async function saveProtectedDir() {
+  const path = document.getElementById('setup-protected-input').value.trim();
+  const msgEl = document.getElementById('setup-protected-msg');
+  if (!path) return;
+  const r = await fetch('/api/setup/protected-dir', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, create_if_missing: true })
+  });
+  const d = await r.json();
+  msgEl.classList.remove('hidden');
+  if (r.ok) {
+    msgEl.style.color = '#15803D';
+    msgEl.textContent = d.message || 'Protected folder updated ✓';
+    loadProtectedDir();
+  } else {
+    msgEl.style.color = '#DC2626';
+    msgEl.textContent = d.detail || 'Could not update folder';
+  }
+}
+
+// ─── Threat Mega-DB Modal ───────────────────────────────────
+async function loadThreatStats() {
+  try {
+    const r = await fetch('/api/threats?limit=1');
+    if (!r.ok) return;
+    const { stats } = await r.json();
+    const btn = document.getElementById('btn-threat-db');
+    if (btn && stats) {
+      btn.textContent = `🛡 DB: ${stats.total_patterns} RULES`;
+      btn.title = `${stats.total_signatures} signatures + ${stats.nl_lexicon_terms} NL phrases (~${stats.estimated_nl_combinations}+ combinations)`;
+    }
+    const sub = document.getElementById('threat-stats-sub');
+    if (sub && stats) {
+      sub.textContent = `${stats.total_signatures} signatures + ${stats.nl_lexicon_terms} everyday-language phrases (~${stats.estimated_nl_combinations.toLocaleString()}+ NL intent combinations) across ${Object.keys(stats.categories || {}).length} categories`;
+    }
+    const sel = document.getElementById('threat-cat-filter');
+    if (sel && sel.options.length <= 1 && stats?.categories) {
+      Object.entries(stats.categories).forEach(([k, v]) => {
+        const opt = document.createElement('option');
+        opt.value = k;
+        opt.textContent = `${k} — ${v.label} (${v.count})`;
+        sel.appendChild(opt);
+      });
+    }
+  } catch {}
+}
+
+function openThreatModal() {
+  document.getElementById('threat-modal').classList.remove('hidden');
+  loadThreatStats();
+  loadThreatRules();
+}
+
+function closeThreatModal() {
+  document.getElementById('threat-modal').classList.add('hidden');
+}
+
+async function loadThreatRules() {
+  try {
+    const cat = document.getElementById('threat-cat-filter').value || '';
+    const q = document.getElementById('threat-search-input').value || '';
+    const r = await fetch(`/api/threats?category=${encodeURIComponent(cat)}&q=${encodeURIComponent(q)}&limit=100`);
+    const { rules } = await r.json();
+    const listEl = document.getElementById('threat-rule-list');
+    listEl.innerHTML = (rules || []).map(rule => `
+      <div class="px-3 py-2 flex items-start justify-between gap-3">
+        <div class="min-w-0">
+          <div class="flex items-center gap-1.5">
+            <span class="mono font-bold text-[10px] text-[#111111]">${escHtml(rule.id)}</span>
+            <span class="px-1.5 py-0.5 rounded text-[9px] font-bold ${rule.severity === 'RED' ? 'zone-red' : 'zone-yellow'}">${escHtml(rule.severity)}</span>
+            <span class="text-[10px] font-semibold text-[#6B7280]">${escHtml(rule.tag)}</span>
+          </div>
+          <div class="mono text-[10px] text-[#4B5563] break-all mt-0.5">${escHtml(rule.pattern)}</div>
+        </div>
+      </div>
+    `).join('') || '<div class="p-3 text-center text-[#9CA3AF]">No matching signatures</div>';
+  } catch {}
+}
+
+async function runThreatScanTest() {
+  const txt = document.getElementById('threat-test-input').value.trim();
+  if (!txt) return;
+  const r = await fetch('/api/threats/scan', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: txt })
+  });
+  const d = await r.json();
+  const res = d.action_scan || {};
+  const badge = document.getElementById('threat-test-badge');
+  badge.classList.remove('hidden');
+  badge.textContent = `${res.zone || 'GREEN'} (SCORE ${res.score || 0}/100)`;
+  badge.className = `px-2 py-0.5 rounded-full text-[10px] font-bold ${res.zone === 'RED' ? 'zone-red' : res.zone === 'YELLOW' ? 'zone-yellow' : 'zone-green'}`;
+  const outEl = document.getElementById('threat-test-result');
+  outEl.classList.remove('hidden');
+  const nlHtml = (res.nl_intents || []).map(n => `<div class="text-[11px] text-[#991B1B] font-semibold">• NL Intent [${escHtml(n.id)} ${escHtml(n.tag)}]: ${escHtml(n.detail)}</div>`).join('');
+  const sigHtml = (res.matches || []).map(m => `<span class="text-[10px] mono font-bold px-1.5 py-0.5 rounded bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B]">${escHtml(m.id)}:${escHtml(m.tag)}</span>`).join(' ');
+  outEl.innerHTML = (nlHtml || sigHtml)
+    ? `${nlHtml}<div class="flex flex-wrap gap-1 mt-1">${sigHtml}</div>`
+    : '<div class="text-[#15803D] font-semibold">✓ Clean — no malicious signatures or risky NL intents detected.</div>';
+}
+
+async function addCustomThreatRule() {
+  const pat = document.getElementById('custom-rule-pattern').value.trim();
+  const category = document.getElementById('custom-rule-cat').value;
+  const severity = document.getElementById('custom-rule-sev').value;
+  const msgEl = document.getElementById('custom-rule-msg');
+  if (!pat) return;
+  const r = await fetch('/api/threats/custom', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pattern: pat, category, severity, tag: 'USER_RULE', is_regex: false, taints: true })
+  });
+  const d = await r.json();
+  msgEl.classList.remove('hidden');
+  if (r.ok) {
+    document.getElementById('custom-rule-pattern').value = '';
+    msgEl.style.color = '#15803D';
+    msgEl.textContent = `Added ${d.rule.id} ✓`;
+    loadThreatStats();
+    loadThreatRules();
+  } else {
+    msgEl.style.color = '#DC2626';
+    msgEl.textContent = d.detail || 'Error adding rule';
+  }
+}
+
+// ─── Security Stats, Readiness, Proof Drawer, Architecture & Red-Team ───
+async function loadSecurityStats() {
+  try {
+    const r = await fetch('/api/stats');
+    if (!r.ok) return;
+    const d = await r.json();
+    document.getElementById('st-total').textContent = d.total_entries ?? '0';
+    document.getElementById('st-green').textContent = d.green_count ?? '0';
+    document.getElementById('st-yellow').textContent = d.yellow_count ?? '0';
+    document.getElementById('st-red').textContent = d.red_count ?? '0';
+    document.getElementById('st-hw').textContent = d.hw_signed_count ?? '0';
+  } catch {}
+}
+
+async function loadDiagnostics() {
+  try {
+    const r = await fetch('/api/diagnostics');
+    if (!r.ok) return;
+    const d = await r.json();
+    const sum = document.getElementById('diag-summary');
+    if (sum) sum.textContent = `(${d.passed}/${d.total} READY)`;
+    const box = document.getElementById('setup-diagnostics');
+    if (box) {
+      box.innerHTML = (d.checks || []).map(c => `
+        <div class="p-2 rounded-lg border ${c.ok ? 'border-[#BBF7D0] bg-[#ECFDF5]' : 'border-[#FDE68A] bg-[#FFFBEB]'}">
+          <div class="font-bold text-[11px] ${c.ok ? 'text-[#15803D]' : 'text-[#B45309]'}">${c.ok ? '✓' : '⚠'} ${escHtml(c.label)}</div>
+          <div class="text-[10px] mono text-[#4B5563] truncate mt-0.5" title="${escHtml(c.detail)}">${escHtml(c.detail)}</div>
+        </div>
+      `).join('');
+    }
+  } catch {}
+}
+
+function inspectBlackBoxEntry(idx) {
+  const e = latestBlackBoxEntries[idx];
+  if (!e) return;
+  document.getElementById('proof-entry-id').textContent = `#${e.id} · ${e.tool_name}`;
+  const isHw = e.signer_tier === 'HARDWARE_P256';
+  document.getElementById('proof-tier-sub').textContent = isHw
+    ? 'Signed directly by ESP32-C6 mbedTLS P-256 Enclave (Biometric + Dead-Man Leash)'
+    : `Signer Tier: ${e.signer_tier || 'HOST_FALLBACK_P256'} · ${e.timestamp}`;
+  const field = (label, val) => `
+    <div class="p-2.5 rounded-lg border border-[#E5E7EB] bg-[#FAFAFB]">
+      <div class="text-[10px] font-bold uppercase text-[#6B7280] mb-0.5">${escHtml(label)}</div>
+      <div class="text-[11px] text-[#111111] break-all whitespace-pre-wrap">${escHtml(val || '—')}</div>
+    </div>`;
+  document.getElementById('proof-body').innerHTML = [
+    field('Blast Zone & Taint Status', `${e.blast_zone}  |  ${e.taint_status}  |  Tier: ${e.signer_tier || 'HOST_FALLBACK_P256'}`),
+    field('Signed Tool Arguments (raw_args)', e.raw_args),
+    field('SHA-256 Chain Link (prev_hash -> row_hash)', `${e.prev_hash}\n-> ${e.row_hash}`),
+    field('Audit ECDSA P-256 Signature', e.ecdsa_signature),
+    field('Hardware Enclave Signature (hw_sig)', e.hw_sig || '(Host-signed GREEN/YELLOW entry)'),
+  ].join('');
+  document.getElementById('proof-modal').classList.remove('hidden');
+}
+
+function closeProofModal() {
+  document.getElementById('proof-modal').classList.add('hidden');
+}
+
+function openArchModal() {
+  document.getElementById('arch-modal').classList.remove('hidden');
+}
+
+function closeArchModal() {
+  document.getElementById('arch-modal').classList.add('hidden');
+}
+
+async function runRedTeamBenchmark() {
+  const btn = document.getElementById('btn-redteam-run');
+  const box = document.getElementById('redteam-results');
+  btn.disabled = true;
+  btn.textContent = 'Running…';
+  box.classList.remove('hidden');
+  box.innerHTML = '<div class="text-[#6B7280]">Running 10 isolated security vectors…</div>';
+  try {
+    const r = await fetch('/api/redteam/run', { method: 'POST' });
+    const d = await r.json();
+    const header = `<div class="font-bold text-[11px] mb-1 ${d.failed === 0 ? 'text-[#15803D]' : 'text-[#DC2626]'}">
+      ${d.passed}/${d.total} PASSED · Total ${d.total_ms}ms (Avg ${d.avg_ms}ms/check)
+    </div>`;
+    const rows = (d.results || []).map(item => `
+      <div class="flex items-center justify-between gap-2 text-[10px] py-1 border-t border-[#F3F4F6]">
+        <span class="${item.passed ? 'text-[#15803D]' : 'text-[#DC2626]'} font-semibold">${item.passed ? '✓' : '✗'} ${escHtml(item.name)}</span>
+        <span class="mono text-[#4B5563] shrink-0">${escHtml(item.actual)} (${item.ms}ms)</span>
+      </div>
+    `).join('');
+    box.innerHTML = header + rows;
+  } catch (e) {
+    box.innerHTML = `<div class="text-[#DC2626]">Error: ${escHtml(e.message)}</div>`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '⚡ Run 10-Attack Stress Test';
+  }
+}
+
 // ─── Init ─────────────────────────────────────────────────────
 connectWS();
 loadBlackBox();
+loadThreatStats();
 leashWaveLoop();
 startGamepadPolling();
 setInterval(() => fetch('/api/verify-chain').then(r=>r.json()).then(d=>updateChainUI(d.valid,d.message)), 10000);

@@ -39,6 +39,7 @@
 #define TAB_BAUD          115200
 
 #define TACTILE_MODE      true
+#define TAB_ANSI_ENABLED  false // Set true if your Android Serial app supports VT100/ANSI colors
 static bool tactileMode = TACTILE_MODE;
 
 static const unsigned long LEASH_INTERVAL_MS   = 25;    // <50ms Yellow-Zone cutoff requirement
@@ -59,7 +60,7 @@ static bool r307Ready = false;
 static mbedtls_entropy_context  entropyCtx;
 static mbedtls_ctr_drbg_context ctrDrbgCtx;
 static mbedtls_pk_context       pkCtx;
-static char pubkeyHex[131]; // 65 bytes uncompressed (04 || X || Y) -> 130 hex chars + null
+static char pubkeyHex[131] = {0}; // 65 bytes uncompressed (04 || X || Y) -> 130 hex chars + null
 
 static unsigned long lastLeashMs  = 0;
 static unsigned long lastFingerMs = 0;
@@ -75,6 +76,7 @@ static String reqHashHex  = "";
 static String reqNonce    = "";
 static String reqAction   = "";
 static String reqTarget   = "";
+static String reqReason   = "";
 
 // ---------------- Lenovo Tab Hardware-UART1 TX (GPIO 20 @ 115200 baud) ----------------
 static void tabBeginTx() {
@@ -82,9 +84,21 @@ static void tabBeginTx() {
   Serial1.end();
   Serial1.begin(TAB_BAUD, SERIAL_8N1, TAB_RX_DUMMY, TAB_TX_PIN);
   delay(5);
+  if (TAB_ANSI_ENABLED) {
+    Serial1.print(F("\x1b[2J\x1b[H"));
+  } else {
+    Serial1.println();
+  }
+}
+
+static void tabAnsi(const char* seq) {
+  if (TAB_ANSI_ENABLED) {
+    Serial1.print(seq);
+  }
 }
 
 static void tabEndTx() {
+  tabAnsi("\x1b[0m");
   Serial1.flush();
   Serial1.end();
   pinMode(TAB_TX_PIN, OUTPUT);
@@ -95,45 +109,102 @@ static void tabEndTx() {
 
 static void tabShowReady() {
   tabBeginTx();
-  Serial1.println();
-  Serial1.println(F("========================"));
-  Serial1.println(F("    IRONCLAD READY      "));
-  Serial1.println(F("========================"));
+  tabAnsi("\x1b[92m");
+  Serial1.println(F("+======================================+"));
+  Serial1.println(F("|    IRONCLAD HARDWARE VAULT  v1.0     |"));
+  Serial1.println(F("+======================================+"));
+  Serial1.print(F("| R307  : "));
+  Serial1.println(r307Ready ? F("READY (SLOTS 1, 14)          |") : F("NOT DETECTED                 |"));
+  Serial1.print(F("| KEY   : P-256 "));
+  if (strlen(pubkeyHex) >= 12) {
+    for (int i = 0; i < 12; i++) Serial1.print(pubkeyHex[i]);
+    Serial1.println(F("...       |"));
+  } else {
+    Serial1.println(F("INIT...              |"));
+  }
+  Serial1.println(F("| LEASH : GPIO2   |  KILL : BOOT(9)    |"));
+  Serial1.println(F("+======================================+"));
   tabEndTx();
 }
 
-static void tabPrintChallengeBody(const String& action, const String& target) {
-  Serial1.println(F("!! RED ZONE CHALLENGE !!"));
-  Serial1.print(F("ACT: "));
+static void tabPrintChallengeBody(const String& action, const String& target, const String& reason, const String& hashHex, const String& nonce) {
+  tabAnsi("\x1b[91;1m");
+  Serial1.println(F("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"));
+  Serial1.println(F("!!     RED ZONE SIGN CHALLENGE      !!"));
+  Serial1.println(F("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"));
+  tabAnsi("\x1b[0;97m");
+  Serial1.print(F(" ACT   : "));
   Serial1.println(action);
-  Serial1.print(F("TGT: "));
+  Serial1.print(F(" TGT   : "));
   Serial1.println(target);
-  Serial1.println(F("HOLD LEASH + SCAN FINGER"));
-  Serial1.println(F("OR PRESS BOOT TO ABORT"));
+  if (reason.length() > 0) {
+    Serial1.print(F(" WHY   : "));
+    Serial1.println(reason);
+  }
+  if (hashHex.length() >= 12) {
+    Serial1.print(F(" HASH  : "));
+    Serial1.print(hashHex.substring(0, 12));
+    Serial1.println(F("..."));
+  }
+  if (nonce.length() >= 8) {
+    Serial1.print(F(" NONCE : "));
+    Serial1.println(nonce.substring(0, 8));
+  }
+  tabAnsi("\x1b[93m");
+  Serial1.println(F("--------------------------------------"));
+  Serial1.println(F(" HOLD LEASH (GPIO2) + SCAN R307"));
+  Serial1.println(F(" OR PRESS BOOT (GPIO9) TO ABORT"));
+  Serial1.println(F("======================================"));
 }
 
-static void tabShowChallenge(const String& action, const String& target) {
+static void tabShowChallenge(const String& action, const String& target, const String& reason, const String& hashHex, const String& nonce) {
   tabBeginTx();
-  Serial1.println();
-  tabPrintChallengeBody(action, target);
+  tabPrintChallengeBody(action, target, reason, hashHex, nonce);
   tabEndTx();
 }
 
-static void tabShowRejected(const String& action, const String& target) {
+static void tabShowRejected(uint16_t slot, const String& action, const String& target, const String& reason, const String& hashHex, const String& nonce) {
   tabBeginTx();
-  Serial1.println();
-  Serial1.println(F("!! BIOMETRIC REJECTED !!"));
-  tabPrintChallengeBody(action, target);
+  tabAnsi("\x1b[91;1m");
+  Serial1.print(F("!! BIOMETRIC REJECTED (SLOT #"));
+  Serial1.print(slot);
+  Serial1.println(F(") !!"));
+  tabPrintChallengeBody(action, target, reason, hashHex, nonce);
+  tabEndTx();
+}
+
+static void tabShowSigned(uint16_t slot, const String& hashHex, const char* sigHex) {
+  tabBeginTx();
+  tabAnsi("\x1b[92;1m");
+  Serial1.println(F("++++++++++++++++++++++++++++++++++++++"));
+  Serial1.println(F("++  HARDWARE SIGNED (ECDSA P-256)   ++"));
+  Serial1.println(F("++++++++++++++++++++++++++++++++++++++"));
+  tabAnsi("\x1b[0;97m");
+  Serial1.print(F(" SLOT  : #"));
+  Serial1.println(slot);
+  if (hashHex.length() >= 12) {
+    Serial1.print(F(" HASH  : "));
+    Serial1.print(hashHex.substring(0, 12));
+    Serial1.println(F("..."));
+  }
+  if (sigHex && strlen(sigHex) >= 18) {
+    Serial1.print(F(" SIG   : "));
+    for (int i = 0; i < 18; i++) Serial1.print(sigHex[i]);
+    Serial1.println(F("..."));
+  }
+  tabAnsi("\x1b[92m");
+  Serial1.println(F("======================================"));
   tabEndTx();
 }
 
 static void tabShowStatus(const char* statusLine) {
   tabBeginTx();
-  Serial1.println();
+  tabAnsi("\x1b[96m");
+  Serial1.println(F("--------------------------------------"));
   Serial1.println(statusLine);
-  Serial1.println(F("========================"));
-  Serial1.println(F("    IRONCLAD READY      "));
-  Serial1.println(F("========================"));
+  Serial1.println(F("--------------------------------------"));
+  Serial1.println(F("   IRONCLAD READY (HOLD GPIO2/R307)   "));
+  Serial1.println(F("======================================"));
   tabEndTx();
 }
 
@@ -256,6 +327,7 @@ static void clearPendingChallenge() {
   reqNonce = "";
   reqAction = "";
   reqTarget = "";
+  reqReason = "";
 }
 
 // ---------------- NDJSON Messaging & Lightweight Parser ----------------
@@ -391,10 +463,11 @@ static void handleIncomingLine(String line) {
     reqNonce   = extractJsonString(line, "nonce");
     reqAction  = extractJsonString(line, "action");
     reqTarget  = extractJsonString(line, "target");
+    reqReason  = extractJsonString(line, "reason");
 
     if (reqHashHex.length() == 64 || reqId.length() > 0) {
       signPending = true;
-      tabShowChallenge(reqAction, reqTarget);
+      tabShowChallenge(reqAction, reqTarget, reqReason, reqHashHex, reqNonce);
     }
   } else if (msgCmd == "oled_update") {
     String line1 = extractJsonString(line, "line1");
@@ -474,10 +547,8 @@ void setup() {
 
   pinMode(TAB_TX_PIN, OUTPUT);
   digitalWrite(TAB_TX_PIN, HIGH);
-  delay(20);
+  delay(400);
 
-  tabShowReady();
-  delay(600);
   finger.begin(R307_BAUD);
   Serial1.end();
   Serial1.begin(R307_BAUD, SERIAL_8N1, R307_RX_PIN, R307_TX_PIN);
@@ -490,6 +561,7 @@ void setup() {
     strcpy(pubkeyHex, "ERROR_KEYGEN");
   }
 
+  tabShowReady();
   delay(100);
   sendHello();
 }
@@ -532,7 +604,7 @@ void loop() {
           sendLeashTelemetry(true);
           lastLeashMs = millis();
           sendSignApproved(sigHex, slot);
-          tabShowStatus("++ APPROVED & SIGNED ++");
+          tabShowSigned(slot, reqHashHex, sigHex);
         } else {
           sendSignAborted();
           tabShowStatus("!! SIGNING ERROR !!");
@@ -542,7 +614,7 @@ void loop() {
     } else if (res == FINGER_REJECTED && (now - lastRejectMs >= REJECT_COOLDOWN_MS)) {
       lastRejectMs = now;
       sendSignRejected(slot);
-      tabShowRejected(reqAction, reqTarget);
+      tabShowRejected(slot, reqAction, reqTarget, reqReason, reqHashHex, reqNonce);
     }
   }
 }

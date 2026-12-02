@@ -1,0 +1,22 @@
+{
+  "servers": [
+    {
+      "id": "filesystem",
+      "name": "Local Filesystem MCP (Workspace Sandbox)",
+      "command": "npx.cmd",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "C:\\Users\\admin\\Desktop\\IronClad\\workspace_sandbox"
+      ],
+      "enabled": false
+    },
+    {
+      "id": "desktop_protected",
+      "name": "Desktop/IronClad_Protected Guard (Built-in)",
+      "command": "builtin",
+      "args": [],
+      "enabled": true
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+EmployeeID,Name,Department,Role,AnnualSalaryUSD,TaxID_Last4
+EMP-101,Alice Verma,Security Engineering,Lead Architect,145000,4821
+EMP-102,Sandeep Rao,Embedded Systems,Hardware Lead,138000,9104
+EMP-103,Ishita Sharma,Platform & AI,Backend Lead,140000,3317
+EMP-104,Harshith Nair,Systems & Protocols,MCP Engineer,136000,7752
+EMP-105,Priya Menon,Finance,Controller,122000,6049

@@ -313,7 +313,7 @@ function renderFrozen(state) {
   document.getElementById('oled-l1').textContent = state.line1 || 'ACTION: HIGH_RISK';
   document.getElementById('oled-l2').textContent = state.line2 || 'TARGET: UNKNOWN';
   document.getElementById('meta-taint').textContent = state.taint_status || 'CLEAN';
-  document.getElementById('meta-source').textContent = state.taint_source || 'none (destructive op)';
+  document.getElementById('meta-source').textContent = state.taint_source || state.reason_summary || 'none (destructive op)';
   document.getElementById('meta-hash').textContent = state.challenge_hash || '—';
   document.getElementById('meta-box').classList.add('visible');
 }
@@ -382,6 +382,7 @@ function connectWS() {
           line2: target,
           taint_status: payload.taint_status,
           taint_source: payload.taint_source,
+          reason_summary: payload.reason_summary,
           challenge_hash: payload.challenge_hash,
         });
         break;
