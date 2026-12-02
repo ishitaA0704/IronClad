@@ -43,6 +43,9 @@ Exposed via `ironclad_mcp.py` (`stdio` JSON-RPC) to Claude Desktop, Cursor, VS C
 - `list_windows_folder`
 - `read_windows_file`
 - `write_or_delete_windows_file`
+- `list_upstream_servers`
+- `discover_upstream_tools`
+- `call_upstream_tool`
 
 ## Quickstart & Commands
 ```bash
@@ -57,11 +60,11 @@ python scripts/install_hooks.py
 ```
 
 ## Recent wHACKiest Engineering Activity
+- `f7639d1` Merge branch 'main' of https://github.com/ishitaA0704/IronClad into feature/Sandeep
+- `301423a` scribble: update personalized README [skip ci]
 - `becf1ee` Merge pull request #9 from ishitaA0704/feature/browniec2
 - `61e80b9` whack: add 13 files (settings.json)
-- `72bd21c` scribble: update personalized README [skip ci]
-- `e6c7ed1` Merge branch 'main' of https://github.com/ishitaA0704/IronClad
-- `c7fc410` feat: add content-aware prompt-injection and DLP payload inspector with adversarial tests
-- `7a4c0af` scribble: update personalized README [skip ci]
-- `358d018` Merge branch 'main' of https://github.com/ishitaA0704/IronClad
-- `0d00259` feat: add audit json export and mcp client configurator
+- `9e7255e` new features Scoreboard, Proof Modal, Architecture card, System Readiness Check, and 10-Attack Stress Test.
+- `853986d` Merge remote-tracking branch 'origin/main' into feature/Sandeep
+- `95c7f3a` feat(hardware): finalize ESP32-C6 firmware and serial/wait fixes
+- `a5a2639` feat(hardware): finalize ESP32-C6 firmware and serial/wait fixes
