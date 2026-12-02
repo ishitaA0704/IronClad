@@ -24,11 +24,13 @@ import httpx
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+
+from observability import ObservabilityStore
 
 from smart_inspector import (
     explain_semantic_risk,
@@ -934,6 +936,45 @@ app = FastAPI(title="IronClad", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 
+OBSERVABILITY = ObservabilityStore()
+
+
+def _metrics_snapshot() -> dict:
+    bridge = globals().get("SERIAL_BRIDGE")
+    return OBSERVABILITY.snapshot(
+        ws_connections=len(WS.active),
+        serial_connected=SESSION.serial_connected,
+        serial_port=bridge.port if bridge else None,
+        hardware_tier=SESSION.hardware_tier,
+        taint_status=SESSION.taint_status,
+    )
+
+
+@app.middleware("http")
+async def observability_middleware(request: Request, call_next):
+    path = request.url.path
+    t0 = time.perf_counter()
+    status_code = 500
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        return response
+    finally:
+        if ObservabilityStore.should_track(path):
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            client_host = request.client.host if request.client else "unknown"
+            OBSERVABILITY.record(
+                method=request.method,
+                path=path,
+                status_code=status_code,
+                latency_ms=elapsed_ms,
+                client=client_host,
+            )
+            if WS.active:
+                asyncio.create_task(
+                    WS.broadcast({"type": "metrics_update", "payload": _metrics_snapshot(), "ts": time.time()})
+                )
+
 # ─────────────────── Pydantic Models ───────────────────
 class MCPCallReq(BaseModel):
     tool: str; args: dict = {}; request_id: Optional[str] = None
@@ -963,6 +1004,14 @@ async def index(): return FileResponse(BASE_DIR / "static" / "index.html")
 @app.get("/oled")
 async def oled_display():
     return FileResponse(BASE_DIR / "static" / "oled.html")
+
+@app.get("/observability")
+async def observability_dashboard():
+    return FileResponse(BASE_DIR / "static" / "observability.html")
+
+@app.get("/api/metrics")
+async def get_metrics():
+    return _metrics_snapshot()
 
 @app.get("/mcp/tools")
 async def mcp_tools():
@@ -1572,6 +1621,7 @@ async def agent(req: AgentReq):
 @app.websocket("/ws")
 async def websocket_ep(ws: WebSocket):
     await WS.connect(ws)
+    await WS.broadcast({"type": "metrics_update", "payload": _metrics_snapshot(), "ts": time.time()})
     try:
         ch=verify_chain()
         pending = SESSION.pending_call
@@ -1625,6 +1675,7 @@ async def websocket_ep(ws: WebSocket):
         WS.disconnect(ws)
         # Auto-release on disconnect (tab close / crash)
         SESSION.leash_held=False; SESSION.leash_abort_event.set()
+        await WS.broadcast({"type": "metrics_update", "payload": _metrics_snapshot(), "ts": time.time()})
 
 # ─────────────────── Entry ───────────────────
 if __name__=="__main__":

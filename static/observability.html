@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+<title>IronClad — Application Observability Dashboard</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet"/>
+<style>
+  body { font-family: 'Inter', sans-serif; background: #F8FAFC; color: #111827; }
+  .mono { font-family: 'JetBrains Mono', monospace; }
+  .card { background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 12px; }
+</style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+<header class="sticky top-0 z-40 h-16 bg-white border-b border-[#E5E7EB] px-6 flex items-center justify-between gap-4">
+  <div class="flex items-center gap-3">
+    <div class="w-8 h-8 rounded-lg bg-[#111111] text-white flex items-center justify-center text-xs font-bold">IC</div>
+    <div>
+      <div class="text-sm font-extrabold tracking-[0.12em] text-[#111111] leading-none">IRONCLAD OBSERVABILITY</div>
+      <div class="text-[11px] text-[#6B7280] mt-0.5 leading-none">Real-Time Traffic, Errors, Latency &amp; Active Devices</div>
+    </div>
+    <span id="live-badge" class="ml-3 px-2.5 py-1 rounded-full text-[11px] mono font-semibold bg-[#ECFDF5] text-[#15803D] border border-[#BBF7D0]">
+      ● connecting…
+    </span>
+  </div>
+
+  <div class="flex items-center gap-3 text-xs">
+    <span class="mono text-[#6B7280]">Uptime: <strong id="uptime-val" class="text-[#111111]">0s</strong></span>
+    <span class="mono text-[#6B7280]">Session: <strong id="taint-val" class="text-[#111111]">CLEAN</strong></span>
+    <a href="/" class="px-3 py-1.5 font-semibold rounded-lg border border-[#E5E7EB] bg-white text-[#111111] hover:bg-[#F9FAFB]">
+      ← Proxy Dashboard
+    </a>
+  </div>
+</header>
+
+<main class="max-w-7xl w-full mx-auto p-6 space-y-6">
+
+  <!-- 4 Core KPI Cards -->
+  <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+    <!-- 1. Request Traffic -->
+    <div class="card p-5">
+      <div class="flex items-center justify-between">
+        <span class="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">Request Traffic</span>
+        <span class="text-xs mono px-2 py-0.5 rounded bg-[#EFF6FF] text-[#1D4ED8]">60s window</span>
+      </div>
+      <div class="mt-3 flex items-baseline gap-2">
+        <span id="kpi-rpm" class="text-3xl font-extrabold mono text-[#111111]">0</span>
+        <span class="text-xs text-[#6B7280]">req / min</span>
+      </div>
+      <div class="mt-2 text-xs text-[#6B7280] mono">
+        Total Requests: <strong id="kpi-total-req" class="text-[#111111]">0</strong>
+      </div>
+    </div>
+
+    <!-- 2. Error Monitoring -->
+    <div class="card p-5">
+      <div class="flex items-center justify-between">
+        <span class="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">Error Monitoring</span>
+        <span id="err-badge" class="text-xs mono px-2 py-0.5 rounded bg-[#ECFDF5] text-[#15803D]">HTTP 4xx/5xx</span>
+      </div>
+      <div class="mt-3 flex items-baseline gap-2">
+        <span id="kpi-err-rate" class="text-3xl font-extrabold mono text-[#111111]">0.0%</span>
+        <span class="text-xs text-[#6B7280]">error rate</span>
+      </div>
+      <div class="mt-2 text-xs text-[#6B7280] mono">
+        Failed: <strong id="kpi-total-err" class="text-[#DC2626]">0</strong>
+        <span class="ml-2">(60s: <strong id="kpi-win-err">0</strong>)</span>
+      </div>
+    </div>
+
+    <!-- 3. Latency -->
+    <div class="card p-5">
+      <div class="flex items-center justify-between">
+        <span class="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">Latency</span>
+        <span class="text-xs mono px-2 py-0.5 rounded bg-[#F5F3FF] text-[#6D28D9]">AVG &amp; P95</span>
+      </div>
+      <div class="mt-3 flex items-baseline gap-2">
+        <span id="kpi-avg-lat" class="text-3xl font-extrabold mono text-[#111111]">0.0</span>
+        <span class="text-xs text-[#6B7280]">ms avg</span>
+      </div>
+      <div class="mt-2 text-xs text-[#6B7280] mono">
+        P95: <strong id="kpi-p95-lat" class="text-[#111111]">0.0 ms</strong>
+        <span class="ml-2">Max: <strong id="kpi-max-lat">0.0 ms</strong></span>
+      </div>
+    </div>
+
+    <!-- 4. Active Users / Devices -->
+    <div class="card p-5">
+      <div class="flex items-center justify-between">
+        <span class="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">Active Users / Devices</span>
+        <span id="hw-badge" class="text-xs mono px-2 py-0.5 rounded bg-[#F3F4F6] text-[#374151]">LIVE</span>
+      </div>
+      <div class="mt-3 flex items-baseline gap-2">
+        <span id="kpi-active" class="text-3xl font-extrabold mono text-[#111111]">0</span>
+        <span class="text-xs text-[#6B7280]">active now</span>
+      </div>
+      <div class="mt-2 text-xs text-[#6B7280] mono">
+        WS: <strong id="kpi-ws">0</strong> · HTTP: <strong id="kpi-http">0</strong> · HW: <strong id="kpi-hw">0</strong>
+      </div>
+    </div>
+  </section>
+
+  <!-- 60s Sliding Window Bar Chart + Endpoint Breakdown -->
+  <section class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+    <div class="card p-5 lg:col-span-5 flex flex-col">
+      <div class="flex items-center justify-between mb-4">
+        <div>
+          <h2 class="text-sm font-bold text-[#111111]">60-Second Traffic &amp; Errors</h2>
+          <p class="text-xs text-[#6B7280]">12 × 5s real-time buckets (blue = OK, red = 4xx/5xx)</p>
+        </div>
+        <span id="last-updated" class="text-[11px] mono text-[#6B7280]">—</span>
+      </div>
+      <div id="buckets-chart" class="flex-1 min-h-[160px] flex items-end gap-2 pt-4 pb-1 border-b border-[#E5E7EB]"></div>
+      <div id="buckets-labels" class="flex justify-between gap-2 pt-1.5 text-[10px] mono text-[#6B7280]"></div>
+    </div>
+
+    <div class="card p-5 lg:col-span-7 overflow-hidden">
+      <div class="flex items-center justify-between mb-3">
+        <div>
+          <h2 class="text-sm font-bold text-[#111111]">Endpoint Performance Breakdown</h2>
+          <p class="text-xs text-[#6B7280]">Derived directly from FastAPI HTTP middleware timings</p>
+        </div>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse text-xs">
+          <thead>
+            <tr class="border-b border-[#E5E7EB] text-[#6B7280] uppercase text-[10px]">
+              <th class="py-2 pr-3">Endpoint</th>
+              <th class="py-2 px-2 text-right">Requests</th>
+              <th class="py-2 px-2 text-right">Errors</th>
+              <th class="py-2 px-2 text-right">Err %</th>
+              <th class="py-2 px-2 text-right">Avg (ms)</th>
+              <th class="py-2 pl-2 text-right">P95 (ms)</th>
+            </tr>
+          </thead>
+          <tbody id="endpoints-body" class="mono divide-y divide-[#F3F4F6]">
+            <tr><td colspan="6" class="py-6 text-center text-[#9CA3AF]">Waiting for live application requests…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- Live Request & Error Log -->
+  <section class="card p-5">
+    <div class="flex items-center justify-between mb-3">
+      <div>
+        <h2 class="text-sm font-bold text-[#111111]">Live Application Activity Log</h2>
+        <p class="text-xs text-[#6B7280]">Most recent 50 real requests processed by IronClad</p>
+      </div>
+      <span class="text-[11px] mono text-[#6B7280]">Auto-updating via WebSocket + 2s sync</span>
+    </div>
+    <div class="overflow-x-auto max-h-[340px] overflow-y-auto">
+      <table class="w-full text-left border-collapse text-xs">
+        <thead class="sticky top-0 bg-white">
+          <tr class="border-b border-[#E5E7EB] text-[#6B7280] uppercase text-[10px]">
+            <th class="py-2 pr-3">Time (UTC)</th>
+            <th class="py-2 px-2">Method</th>
+            <th class="py-2 px-2">Path</th>
+            <th class="py-2 px-2">Status</th>
+            <th class="py-2 px-2 text-right">Latency</th>
+            <th class="py-2 pl-2 text-right">Client</th>
+          </tr>
+        </thead>
+        <tbody id="recent-body" class="mono divide-y divide-[#F3F4F6]">
+          <tr><td colspan="6" class="py-6 text-center text-[#9CA3AF]">No requests recorded yet. Interact with IronClad to see live telemetry.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+</main>
+
+<script>
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function renderMetrics(m) {
+  if (!m || !m.traffic) return;
+  document.getElementById("uptime-val").textContent = `${m.uptime_seconds}s`;
+  document.getElementById("taint-val").textContent = m.active?.taint_status || "CLEAN";
+  document.getElementById("last-updated").textContent = new Date().toLocaleTimeString();
+
+  // KPI 1: Traffic
+  document.getElementById("kpi-rpm").textContent = m.traffic.requests_per_minute;
+  document.getElementById("kpi-total-req").textContent = m.traffic.total_requests;
+
+  // KPI 2: Errors
+  document.getElementById("kpi-err-rate").textContent = `${m.errors.error_rate_pct.toFixed(1)}%`;
+  document.getElementById("kpi-total-err").textContent = m.errors.total_errors;
+  document.getElementById("kpi-win-err").textContent = m.errors.window_errors_60s;
+  const errBadge = document.getElementById("err-badge");
+  if (m.errors.total_errors > 0) {
+    errBadge.className = "text-xs mono px-2 py-0.5 rounded bg-[#FEF2F2] text-[#DC2626]";
+  } else {
+    errBadge.className = "text-xs mono px-2 py-0.5 rounded bg-[#ECFDF5] text-[#15803D]";
+  }
+
+  // KPI 3: Latency
+  document.getElementById("kpi-avg-lat").textContent = m.latency.avg_ms.toFixed(1);
+  document.getElementById("kpi-p95-lat").textContent = `${m.latency.p95_ms.toFixed(1)} ms`;
+  document.getElementById("kpi-max-lat").textContent = `${m.latency.max_ms.toFixed(1)} ms`;
+
+  // KPI 4: Active Users / Devices
+  document.getElementById("kpi-active").textContent = m.active.active_users_devices;
+  document.getElementById("kpi-ws").textContent = m.active.ws_connections;
+  document.getElementById("kpi-http").textContent = m.active.http_clients_60s;
+  document.getElementById("kpi-hw").textContent = m.active.hardware_devices;
+
+  // 60s Bar Chart
+  const buckets = m.traffic.buckets_60s || [];
+  const maxReq = Math.max(1, ...buckets.map(b => b.requests));
+  const chartEl = document.getElementById("buckets-chart");
+  const labelsEl = document.getElementById("buckets-labels");
+  chartEl.innerHTML = buckets.map(b => {
+    const ok = Math.max(0, b.requests - b.errors);
+    const totalH = Math.round((b.requests / maxReq) * 100);
+    const errH = b.requests ? Math.round((b.errors / b.requests) * totalH) : 0;
+    const okH = Math.max(0, totalH - errH);
+    return `
+      <div class="flex-1 h-full flex flex-col justify-end items-center group" title="${b.label}: ${b.requests} reqs (${b.errors} err), avg ${b.avg_latency_ms}ms">
+        <span class="text-[10px] mono text-[#6B7280] mb-1">${b.requests || ""}</span>
+        <div class="w-full max-w-[24px] flex flex-col justify-end rounded-t overflow-hidden" style="height:110px;">
+          ${errH > 0 ? `<div style="height:${errH}%;background:#EF4444;"></div>` : ""}
+          ${okH > 0 ? `<div style="height:${okH}%;background:#2563EB;"></div>` : ""}
+          ${b.requests === 0 ? `<div style="height:2px;background:#E5E7EB;"></div>` : ""}
+        </div>
+      </div>`;
+  }).join("");
+  labelsEl.innerHTML = buckets.map((b, i) =>
+    `<span class="flex-1 text-center">${i % 2 === 0 ? b.label : ""}</span>`
+  ).join("");
+
+  // Endpoint Table
+  const epBody = document.getElementById("endpoints-body");
+  if (m.endpoints && m.endpoints.length > 0) {
+    epBody.innerHTML = m.endpoints.map(ep => `
+      <tr class="hover:bg-[#F9FAFB]">
+        <td class="py-2 pr-3 font-semibold text-[#111111]">${escapeHtml(ep.endpoint)}</td>
+        <td class="py-2 px-2 text-right">${ep.count}</td>
+        <td class="py-2 px-2 text-right ${ep.errors > 0 ? 'text-[#DC2626] font-bold' : ''}">${ep.errors}</td>
+        <td class="py-2 px-2 text-right">${ep.error_rate_pct.toFixed(1)}%</td>
+        <td class="py-2 px-2 text-right">${ep.avg_latency_ms.toFixed(1)}</td>
+        <td class="py-2 pl-2 text-right">${ep.p95_latency_ms.toFixed(1)}</td>
+      </tr>
+    `).join("");
+  }
+
+  // Recent Requests Feed
+  const recBody = document.getElementById("recent-body");
+  if (m.recent_requests && m.recent_requests.length > 0) {
+    recBody.innerHTML = m.recent_requests.map(r => {
+      const timeStr = r.ts.split("T")[1]?.replace("Z", "").slice(0, 12) || r.ts;
+      const statusCls = r.is_error
+        ? "bg-[#FEF2F2] text-[#DC2626] border-[#FECACA]"
+        : "bg-[#ECFDF5] text-[#15803D] border-[#BBF7D0]";
+      return `
+        <tr class="${r.is_error ? 'bg-[#FEF2F2]/40' : 'hover:bg-[#F9FAFB]'}">
+          <td class="py-1.5 pr-3 text-[#6B7280]">${escapeHtml(timeStr)}</td>
+          <td class="py-1.5 px-2 font-semibold">${escapeHtml(r.method)}</td>
+          <td class="py-1.5 px-2 text-[#111111]">${escapeHtml(r.path)}</td>
+          <td class="py-1.5 px-2"><span class="px-1.5 py-0.5 rounded border text-[11px] ${statusCls}">${r.status_code}</span></td>
+          <td class="py-1.5 px-2 text-right">${r.latency_ms.toFixed(2)} ms</td>
+          <td class="py-1.5 pl-2 text-right text-[#6B7280]">${escapeHtml(r.client)}</td>
+        </tr>`;
+    }).join("");
+  }
+}
+
+async function fetchMetrics() {
+  try {
+    const res = await fetch("/api/metrics");
+    if (res.ok) renderMetrics(await res.json());
+  } catch (_) {}
+}
+
+function connectWS() {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(`${proto}//${location.host}/ws`);
+  const badge = document.getElementById("live-badge");
+
+  ws.onopen = () => {
+    badge.textContent = "● LIVE WS";
+    badge.className = "ml-3 px-2.5 py-1 rounded-full text-[11px] mono font-semibold bg-[#ECFDF5] text-[#15803D] border border-[#BBF7D0]";
+    fetchMetrics();
+  };
+  ws.onmessage = (ev) => {
+    try {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === "metrics_update" && msg.payload) {
+        renderMetrics(msg.payload);
+      }
+    } catch (_) {}
+  };
+  ws.onclose = () => {
+    badge.textContent = "○ polling fallback";
+    badge.className = "ml-3 px-2.5 py-1 rounded-full text-[11px] mono font-semibold bg-[#FEFCE8] text-[#A16207] border border-[#FEF08A]";
+    setTimeout(connectWS, 2000);
+  };
+}
+
+fetchMetrics();
+connectWS();
+setInterval(fetchMetrics, 2000);
+</script>
+</body>
+</html>
